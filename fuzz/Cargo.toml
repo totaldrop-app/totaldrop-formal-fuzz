@@ -17,6 +17,7 @@ totaldrop-proto = { version = "0.2.0-beta.5", path = "../crates/totaldrop-proto"
 totaldrop-l10n = { version = "0.2.0-beta.5", path = "../crates/totaldrop-l10n" }
 totaldrop-macos-bridge = { version = "0.2.0-beta.5", path = "../crates/totaldrop-macos-bridge" }
 totaldrop-windows-bridge = { version = "0.2.0-beta.5", path = "../crates/totaldrop-windows-bridge" }
+totaldrop-apple-mobile-bridge = { version = "0.2.0-beta.5", path = "../crates/totaldrop-apple-mobile-bridge" }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -129,6 +130,34 @@ bench = false
 [[bin]]
 name = "windows_ndjson"
 path = "fuzz_targets/windows_ndjson.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_share_manifest"
+path = "fuzz_targets/apple_mobile_share_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_universal_link"
+path = "fuzz_targets/apple_mobile_universal_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_checkpoint"
+path = "fuzz_targets/apple_mobile_checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_sanitization"
+path = "fuzz_targets/apple_mobile_sanitization.rs"
 test = false
 doc = false
 bench = false

@@ -1698,6 +1698,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "totaldrop-apple-mobile-bridge"
+version = "0.2.0-beta.5"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "totaldrop-core",
+ "totaldrop-l10n",
+ "totaldrop-proto",
+]
+
+[[package]]
 name = "totaldrop-core"
 version = "0.2.0-beta.5"
 dependencies = [
@@ -1739,6 +1750,7 @@ dependencies = [
  "libfuzzer-sys",
  "serde",
  "serde_json",
+ "totaldrop-apple-mobile-bridge",
  "totaldrop-core",
  "totaldrop-l10n",
  "totaldrop-macos-bridge",
