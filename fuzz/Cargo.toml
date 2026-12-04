@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+totaldrop-apple-mobile-bridge = { path = "../crates/totaldrop-apple-mobile-bridge" }
 totaldrop-proto = { path = "../crates/totaldrop-proto" }
 totaldrop-l10n = { path = "../crates/totaldrop-l10n" }
 
@@ -51,6 +52,34 @@ bench = false
 [[bin]]
 name = "portmap"
 path = "fuzz_targets/portmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_share_manifest"
+path = "fuzz_targets/apple_mobile_share_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_universal_link"
+path = "fuzz_targets/apple_mobile_universal_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_checkpoint"
+path = "fuzz_targets/apple_mobile_checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_sanitization"
+path = "fuzz_targets/apple_mobile_sanitization.rs"
 test = false
 doc = false
 bench = false
