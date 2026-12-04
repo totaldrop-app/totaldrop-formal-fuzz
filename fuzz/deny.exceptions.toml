@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Fuzz-only license exception for `libfuzzer-sys` (LLVM libFuzzer runtime,
+# `(MIT OR Apache-2.0) AND NCSA`, permissive GPL/AGPL-compatible, never
+# shipped in any production binary).
+exceptions = [
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
