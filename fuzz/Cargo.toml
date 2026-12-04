@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 totaldrop-proto = { path = "../crates/totaldrop-proto" }
 totaldrop-l10n = { path = "../crates/totaldrop-l10n" }
+totaldrop-macos-bridge = { path = "../crates/totaldrop-macos-bridge" }
 
 [[bin]]
 name = "path"
@@ -51,6 +52,41 @@ bench = false
 [[bin]]
 name = "portmap"
 path = "fuzz_targets/portmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macos_uri"
+path = "fuzz_targets/macos_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macos_finder"
+path = "fuzz_targets/macos_finder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macos_config_dest"
+path = "fuzz_targets/macos_config_dest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macos_handoff"
+path = "fuzz_targets/macos_handoff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macos_notification_policy"
+path = "fuzz_targets/macos_notification_policy.rs"
 test = false
 doc = false
 bench = false
