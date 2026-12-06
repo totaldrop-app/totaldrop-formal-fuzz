@@ -20,7 +20,7 @@ This repository pairs two complementary assurance methods:
 
 ## 1. Symbolic Formal Verification (`formal/`)
 
-The Tamarin models verify the Hayalet Halka (Ghost Ring) multi-device account architecture before implementation, modeling a full Dolev-Yao network adversary, independent compromise of hybrid `Ed25519` + `ML-DSA-65` management key halves (`AK`), device identity keys (`IK`), ring epoch KEM secrets (`r_e`), and 24-word recovery phrases (`RK`).
+The Tamarin models verify the Ghost Ring multi-device account architecture before implementation, modeling a full Dolev-Yao network adversary, independent compromise of hybrid `Ed25519` + `ML-DSA-65` management key halves (`AK`), device identity keys (`IK`), ring epoch KEM secrets (`r_e`), and 24-word recovery phrases (`RK`).
 
 ### Models, Lemmas (61 Total), and Mutation Suite (27 Mutants)
 
