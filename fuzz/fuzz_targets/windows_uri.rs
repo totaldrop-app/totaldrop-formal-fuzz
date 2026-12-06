@@ -187,7 +187,8 @@ fn check_input(s: &str) {
     }
 
     // 3. Clipboard extraction exact invariants (strict superset of `TransferCode::find`
-    //    with case-insensitive token-embedded link precedence).
+    //    within the 256 KiB scan cap, with case-insensitive token-embedded link precedence).
+    const MAX_CLIPBOARD_SCAN_BYTES: usize = 256 * 1024;
     let clip_res = ValidatedCode::from_clipboard_text(s);
     let trimmed = s.trim();
     assert_eq!(
@@ -195,15 +196,25 @@ fn check_input(s: &str) {
         clip_res == Err(UriValidationError::Empty)
     );
 
-    let norm_trimmed = normalize_activation_prefix(trimmed);
-    let link_trimmed = if trimmed.len() <= MAX_LINK_BYTES && !norm_trimmed.is_empty() {
-        TransferCode::from_link(&norm_trimmed).map(|c| ValidatedCode::from_proto(&c))
+    let bounded = if trimmed.len() > MAX_CLIPBOARD_SCAN_BYTES {
+        let mut end = MAX_CLIPBOARD_SCAN_BYTES;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        &trimmed[..end]
+    } else {
+        trimmed
+    };
+
+    let norm_bounded = normalize_activation_prefix(bounded);
+    let link_bounded = if bounded.len() <= MAX_LINK_BYTES && !norm_bounded.is_empty() {
+        TransferCode::from_link(&norm_bounded).map(|c| ValidatedCode::from_proto(&c))
     } else {
         None
     };
-    let found = TransferCode::find(trimmed).map(|c| ValidatedCode::from_proto(&c));
+    let found = TransferCode::find(bounded).map(|c| ValidatedCode::from_proto(&c));
 
-    if let Some(expected) = &link_trimmed {
+    if let Some(expected) = &link_bounded {
         assert_eq!(clip_res.as_ref().ok(), Some(expected));
     }
     if found.is_some() {
@@ -213,10 +224,17 @@ fn check_input(s: &str) {
     match &clip_res {
         Ok(validated) => {
             assert_validated_invariants(validated);
-            if link_trimmed.is_none() && found.as_ref() != Some(validated) {
-                let has_token_link = trimmed.split_whitespace().any(|token| {
-                    let clean = token
-                        .trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '"' | '.'));
+            if link_bounded.is_none() && found.as_ref() != Some(validated) {
+                let has_token_link = bounded.split_whitespace().any(|token| {
+                    let clean = token.trim_matches(|c: char| {
+                        matches!(
+                            c,
+                            '(' | ')' | '<' | '>' | '"' | '\'' | '[' | ']' | ',' | '.' | ';' | '!'
+                        )
+                    });
+                    if clean.len() > MAX_LINK_BYTES {
+                        return false;
+                    }
                     let norm_tok = normalize_activation_prefix(clean);
                     (norm_tok.starts_with("https://totaldrop.app/r#")
                         || norm_tok.starts_with("http://totaldrop.app/r#")
@@ -235,7 +253,7 @@ fn check_input(s: &str) {
         Err(err) => {
             assert!(!err.l10n_key().is_empty());
             assert!(!err.to_string().is_empty());
-            assert!(link_trimmed.is_none());
+            assert!(link_bounded.is_none());
             assert!(found.is_none());
             if trimmed.is_empty() {
                 assert_eq!(*err, UriValidationError::Empty);

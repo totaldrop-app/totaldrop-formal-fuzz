@@ -17,6 +17,7 @@ use totaldrop_windows_bridge::{
 };
 
 const MAX_FORMAT_ARGS_JSON_BYTES: usize = 16_384;
+const MAX_LANG_TAGS: usize = 64;
 
 #[derive(Debug, Deserialize)]
 struct FfiNetworkConfig {
@@ -85,24 +86,34 @@ impl FfiActivityState {
     }
 }
 
-fn is_disallowed_ui_metadata_char(ch: char) -> bool {
+const fn is_disallowed_ui_metadata_char(ch: char) -> bool {
     if ch.is_control() {
         return true;
     }
-    let cp = u32::from(ch);
+    let cp = ch as u32;
     matches!(
         cp,
         0x00AD
+            | 0x0600..=0x0605
             | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
             | 0x180E
             | 0x200B..=0x200F
             | 0x2028..=0x202E
             | 0x2060..=0x206F
+            | 0xFDD0..=0xFDEF
             | 0xFEFF
             | 0xFFF9..=0xFFFB
-            | 0xFDD0..=0xFDEF
-            | 0xE0000..=0xE0FFF
-    ) || (cp & 0xFFFF) >= 0xFFFE
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE007F
+    ) || (cp & 0xFFFE) == 0xFFFE
 }
 
 fn sanitize_ui_metadata(raw: &str) -> String {
@@ -113,13 +124,91 @@ fn sanitize_ui_metadata(raw: &str) -> String {
         .to_owned()
 }
 
+fn sanitize_message_text_arg(s: &str) -> String {
+    if let Some(inner) = s
+        .strip_prefix('\u{2068}')
+        .and_then(|rest| rest.strip_suffix('\u{2069}'))
+    {
+        totaldrop_windows_bridge::isolate_bidi(&totaldrop_l10n::reveal_controls(inner))
+    } else {
+        totaldrop_l10n::reveal_controls(s)
+    }
+}
+
+enum BoundedArrayError {
+    TooManyItems,
+    InvalidJson,
+}
+
+/// Streaming bounded deserializer matching `totaldrop-windows-ffi`'s
+/// `parse_bounded_string_array` so over-limit JSON arrays fail immediately
+/// before allocating an unbounded `Vec<String>`.
+fn parse_bounded_string_array(
+    raw_json: &str,
+    max_items: usize,
+) -> Result<Vec<String>, BoundedArrayError> {
+    use serde::de::{self, Deserializer, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct BoundedStringVecVisitor {
+        max_items: usize,
+    }
+
+    impl<'de> Visitor<'de> for BoundedStringVecVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                formatter,
+                "a JSON array of at most {} strings",
+                self.max_items
+            )
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let mut items =
+                Vec::with_capacity(seq.size_hint().unwrap_or(0).min(self.max_items).min(256));
+            while let Some(item) = seq.next_element::<String>()? {
+                if items.len() >= self.max_items {
+                    return Err(de::Error::custom(format!(
+                        "__TD_TOO_MANY_ITEMS__:{}",
+                        self.max_items
+                    )));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw_json);
+    match de.deserialize_seq(BoundedStringVecVisitor { max_items }) {
+        Ok(items) => {
+            if de.end().is_err() {
+                return Err(BoundedArrayError::InvalidJson);
+            }
+            Ok(items)
+        }
+        Err(err) => {
+            if err.to_string().contains("__TD_TOO_MANY_ITEMS__:") {
+                Err(BoundedArrayError::TooManyItems)
+            } else {
+                Err(BoundedArrayError::InvalidJson)
+            }
+        }
+    }
+}
+
 fn parse_lang_tags(raw: &str) -> Vec<String> {
     let trimmed = raw.trim().trim_start_matches('\u{FEFF}').trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
     if trimmed.starts_with('[')
-        && let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed)
+        && let Ok(parsed) = parse_bounded_string_array(trimmed, MAX_LANG_TAGS)
     {
         return parsed
             .into_iter()
@@ -129,6 +218,7 @@ fn parse_lang_tags(raw: &str) -> Vec<String> {
     }
     trimmed
         .split([',', ';'])
+        .take(MAX_LANG_TAGS)
         .map(sanitize_ui_metadata)
         .filter(|tag| !tag.is_empty())
         .collect()
@@ -169,8 +259,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    // 2. FFI `parse_lang_tags` (CSV, semicolon, JSON array, BOM, Bidi/control stripping).
+    // 2. FFI `parse_lang_tags` (CSV, semicolon, bounded JSON array, BOM, Bidi/control stripping).
     let lang_tags = parse_lang_tags(s);
+    assert!(lang_tags.len() <= MAX_LANG_TAGS);
     for tag in &lang_tags {
         assert!(!tag.is_empty());
         assert!(!tag.chars().any(is_disallowed_ui_metadata_char));
@@ -212,7 +303,10 @@ fuzz_target!(|data: &[u8]| {
         for (name, val) in &map {
             match val {
                 serde_json::Value::String(text) => {
-                    owned.push((name.clone(), OwnedArg::Text(sanitize_ui_metadata(text))));
+                    owned.push((
+                        name.clone(),
+                        OwnedArg::Text(sanitize_message_text_arg(text)),
+                    ));
                 }
                 serde_json::Value::Number(num) => {
                     if let Some(count) = num.as_u64() {

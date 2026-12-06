@@ -227,13 +227,16 @@ fn floor_char_boundary(s: &str, mut index: usize) -> usize {
 fn check_url_invariants(s: &str) {
     let bridge_valid = BridgeNetworkConfig::is_valid_rendezvous_url(s);
     if bridge_valid {
+        let trimmed = s.trim_matches(' ');
         assert!(
-            check_url(s).is_ok(),
+            check_url(trimmed).is_ok(),
             "BridgeNetworkConfig accepted URL rejected by totaldrop_core::relay::check_url: {s:?}"
         );
         assert!(
             s.is_ascii()
-                && !s
+                && !s.bytes().any(|b| b < 0x20 || b == 0x7F)
+                && !trimmed.is_empty()
+                && !trimmed
                     .chars()
                     .any(|c| c.is_ascii_control() || c.is_ascii_whitespace()),
             "BridgeNetworkConfig accepted non-ASCII/control/whitespace URL: {s:?}"

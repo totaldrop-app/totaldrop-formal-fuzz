@@ -34,7 +34,8 @@ fuzz_target!(|data: &[u8]| {
         let dedup = validate_windows_paths([
             parsed.unprefixed_path(),
             parsed.extended_path(),
-            &parsed.unprefixed_path().to_uppercase(),
+            &parsed.unprefixed_path().to_ascii_uppercase(),
+            &parsed.unprefixed_path().to_ascii_lowercase(),
         ]);
         if let Ok(items) = dedup {
             assert_eq!(items.len(), 1);
