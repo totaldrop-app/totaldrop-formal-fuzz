@@ -571,7 +571,11 @@ pub fn parse_ios_share_manifest_json(
             if s.len() > MAX_NOTICE_BYTES {
                 return Err(HandoffError::InvalidFieldType { field: "notice" });
             }
-            Some(totaldrop_l10n::reveal_controls(s))
+            let sanitized = totaldrop_l10n::reveal_controls(s);
+            if sanitized.len() > MAX_NOTICE_BYTES {
+                return Err(HandoffError::InvalidFieldType { field: "notice" });
+            }
+            Some(sanitized)
         }
     };
 
@@ -687,6 +691,18 @@ pub fn parse_background_checkpoint_json(
         .ok_or(HandoffError::InvalidFieldType {
             field: "notificationTitle",
         })?;
+    if notification_title.len() > MAX_NOTICE_BYTES {
+        return Err(HandoffError::InvalidFieldType {
+            field: "notificationTitle",
+        });
+    }
+    let notification_title = totaldrop_l10n::reveal_controls(notification_title);
+    if notification_title.len() > MAX_NOTICE_BYTES {
+        return Err(HandoffError::InvalidFieldType {
+            field: "notificationTitle",
+        });
+    }
+
     let notification_subtitle = obj
         .get("notificationSubtitle")
         .ok_or(HandoffError::MissingField {
@@ -696,6 +712,18 @@ pub fn parse_background_checkpoint_json(
         .ok_or(HandoffError::InvalidFieldType {
             field: "notificationSubtitle",
         })?;
+    if notification_subtitle.len() > MAX_NOTICE_BYTES {
+        return Err(HandoffError::InvalidFieldType {
+            field: "notificationSubtitle",
+        });
+    }
+    let notification_subtitle = totaldrop_l10n::reveal_controls(notification_subtitle);
+    if notification_subtitle.len() > MAX_NOTICE_BYTES {
+        return Err(HandoffError::InvalidFieldType {
+            field: "notificationSubtitle",
+        });
+    }
+
     let progress_summary = obj
         .get("progressSummary")
         .ok_or(HandoffError::MissingField {
@@ -705,6 +733,18 @@ pub fn parse_background_checkpoint_json(
         .ok_or(HandoffError::InvalidFieldType {
             field: "progressSummary",
         })?;
+    if progress_summary.len() > MAX_NOTICE_BYTES {
+        return Err(HandoffError::InvalidFieldType {
+            field: "progressSummary",
+        });
+    }
+    let progress_summary = totaldrop_l10n::reveal_controls(progress_summary);
+    if progress_summary.len() > MAX_NOTICE_BYTES {
+        return Err(HandoffError::InvalidFieldType {
+            field: "progressSummary",
+        });
+    }
+
     let expired_by_system = obj
         .get("expiredBySystem")
         .ok_or(HandoffError::MissingField {
@@ -727,9 +767,9 @@ pub fn parse_background_checkpoint_json(
         completed_chunks,
         total_chunks,
         percent,
-        notification_title: totaldrop_l10n::reveal_controls(notification_title),
-        notification_subtitle: totaldrop_l10n::reveal_controls(notification_subtitle),
-        progress_summary: totaldrop_l10n::reveal_controls(progress_summary),
+        notification_title,
+        notification_subtitle,
+        progress_summary,
         expired_by_system,
     })
 }
