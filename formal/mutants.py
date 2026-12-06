@@ -23,6 +23,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHAIN = os.path.join(HERE, "hayalet-halka-zincir.spthy")
@@ -734,31 +735,83 @@ def main():
     tamarin = shlex.split(sys.argv[1]) if len(sys.argv) > 1 else ["tamarin-prover"]
     env = dict(os.environ, LANG="C.UTF-8")
     failed = 0
+    ran = 0
     # FORMAL_MODELS (space separated file names) limits the run, as CI does
     # with one job per model.
     only = os.environ.get("FORMAL_MODELS", "").split()
     for mutant in MUTANTS:
         if only and os.path.basename(mutant["model"]) not in only:
             continue
+        ran += 1
         with open(mutant["model"], encoding="utf-8") as f:
             text = mutate(f.read(), mutant)
         with tempfile.NamedTemporaryFile("w", suffix=".spthy", delete=False, encoding="utf-8") as f:
             f.write(text)
             path = f.name
+        timed_out = False
+        run = None
         try:
+            deadline = time.monotonic() + TIMEOUT
             run = subprocess.run(
                 tamarin + ["--derivcheck-timeout=0", "--prove=attack", path, "+RTS", "-M8G", "-RTS"],
                 capture_output=True, text=True, env=env, timeout=TIMEOUT)
             out = run.stdout + run.stderr
+            # Tamarin 1.12.0 enables GHC's threaded RTS (-N) by default
+            # (-with-rtsopts=-N). On an observed nondeterministic
+            # `tamarin-prover: <<loop>>` abort (upstream root cause
+            # unconfirmed), retry once with single-threaded -N1 within the
+            # remaining LEMMA_TIMEOUT budget.
+            if (
+                (run.returncode != 0 or not re.search(r"^  attack \(exists-trace\): verified", out, re.M))
+                and "tamarin-prover: <<loop>>" in out
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    print(
+                        f"{mutant['name']}: tamarin hit <<loop>>, "
+                        f"but {TIMEOUT}s budget is exhausted; not retrying"
+                    )
+                    out = "timed out"
+                    timed_out = True
+                else:
+                    print(
+                        f"{mutant['name']}: tamarin hit <<loop>>; "
+                        f"retrying with +RTS -N1 -M8G -RTS ({remaining:.1f}s remaining)"
+                    )
+                    run = subprocess.run(
+                        tamarin + ["--derivcheck-timeout=0", "--prove=attack", path, "+RTS", "-N1", "-M8G", "-RTS"],
+                        capture_output=True, text=True, env=env, timeout=remaining)
+                    out = run.stdout + run.stderr
         except subprocess.TimeoutExpired:
             out = "timed out"
+            timed_out = True
         finally:
             os.unlink(path)
-        found = re.search(r"^  attack \(exists-trace\): verified", out, re.M)
-        print(f"{mutant['name']}: {'attack found' if found else 'NO ATTACK FOUND'} ({mutant['why']})")
+        wellformedness_failed = "wellformedness check failed" in out
+        found = (
+            not timed_out
+            and run is not None
+            and run.returncode == 0
+            and not wellformedness_failed
+            and re.search(r"^  attack \(exists-trace\): verified", out, re.M) is not None
+        )
+        status = (
+            "attack found"
+            if found
+            else "NO ATTACK FOUND (wellformedness check failed)"
+            if wellformedness_failed
+            else "NO ATTACK FOUND"
+        )
+        print(f"{mutant['name']}: {status} ({mutant['why']})")
         if not found:
             failed = 1
             print(out[-3000:])
+    if ran == 0:
+        print(
+            f"no mutants matched FORMAL_MODELS={os.environ.get('FORMAL_MODELS', '')!r}",
+            file=sys.stderr,
+        )
+        failed = 1
     sys.exit(failed)
 
 

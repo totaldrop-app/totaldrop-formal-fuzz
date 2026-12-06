@@ -69,6 +69,8 @@ jobs:
           list=$(cd formal && ls *.spthy | jq -R -s -c 'split("\n") | map(select(length > 0))')
           echo "list=$list" >> "$GITHUB_OUTPUT"
           echo "$list"
+      - name: Test formal/mutants.py fail-closed checks
+        run: python3 -m unittest -v formal/test_mutants.py
 
   formal:
     name: Tamarin (${{ matrix.model }})
@@ -105,6 +107,17 @@ jobs:
         run: formal/check.sh
       - name: Every mutant shows its attack
         run: python3 formal/mutants.py
+
+  deny:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          rust-version: "1.99.1"
 
   reuse:
     name: Licenses (REUSE)
@@ -178,7 +191,7 @@ jobs:
   gate:
     name: CI
     if: always()
-    needs: [test, models, formal, reuse, secrets]
+    needs: [test, deny, models, formal, reuse, secrets]
     runs-on: ubuntu-latest
     steps:
       - env:
