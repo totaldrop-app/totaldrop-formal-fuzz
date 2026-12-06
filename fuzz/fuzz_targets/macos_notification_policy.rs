@@ -6,6 +6,7 @@
 //! keep-awake / graceful quit lifecycle policy evaluation.
 
 use libfuzzer_sys::fuzz_target;
+use totaldrop_l10n::is_hidden;
 use totaldrop_macos_bridge::{
     MacLocalizationBundle, MacNotificationEventKind, evaluate_lifecycle_policy,
     plan_macos_notification,
@@ -29,7 +30,7 @@ fuzz_target!(|data: &[u8]| {
     let fg = plan_macos_notification(kind, false, false, headline, summary, true, &bundle);
     assert!(!fg.should_deliver);
 
-    // Background received text must NEVER leak arbitrary summary bytes.
+    // Background received text must NEVER leak arbitrary summary bytes or hidden controls.
     let secret = "UNIQUE_PLAINTEXT_CANARY_987654321";
     let bg_text = plan_macos_notification(
         MacNotificationEventKind::Done,
@@ -43,10 +44,13 @@ fuzz_target!(|data: &[u8]| {
     assert!(bg_text.should_deliver);
     assert!(!bg_text.title.contains(secret));
     assert!(!bg_text.body.contains(secret));
+    assert!(!bg_text.title.chars().any(is_hidden));
+    assert!(!bg_text.body.chars().any(is_hidden));
 
-    // Background file offer must neutralize Bidi controls and stay bounded.
+    // Background file offer/status must neutralize all hidden Bidi/control chars and stay bounded.
     let bg_offer = plan_macos_notification(kind, false, false, headline, summary, false, &bundle);
-    assert!(!bg_offer.body.contains('\u{202E}'));
+    assert!(!bg_offer.title.chars().any(is_hidden));
+    assert!(!bg_offer.body.chars().any(is_hidden));
     assert!(bg_offer.body.chars().count() <= 241);
 
     let policy = evaluate_lifecycle_policy(kind_str, &bundle);

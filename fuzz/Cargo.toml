@@ -10,9 +10,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-totaldrop-proto = { path = "../crates/totaldrop-proto" }
-totaldrop-l10n = { path = "../crates/totaldrop-l10n" }
-totaldrop-macos-bridge = { path = "../crates/totaldrop-macos-bridge" }
+totaldrop-proto = { version = "0.2.0-beta.5", path = "../crates/totaldrop-proto" }
+totaldrop-l10n = { version = "0.2.0-beta.5", path = "../crates/totaldrop-l10n" }
+totaldrop-macos-bridge = { version = "0.2.0-beta.5", path = "../crates/totaldrop-macos-bridge" }
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [[bin]]
 name = "path"

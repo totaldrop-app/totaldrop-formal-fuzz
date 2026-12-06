@@ -445,17 +445,19 @@ pub fn plan_macos_notification(
             } else {
                 bundle.text("receiveDone")
             };
+            let safe_title = bundle.sanitize_filename(&title);
             let body = if is_text {
-                if is_sender {
+                let raw_body = if is_sender {
                     bundle.text("sendTextDone")
                 } else {
                     bundle.text("receiveTextDone")
-                }
+                };
+                bundle.sanitize_filename(&raw_body)
             } else {
                 let raw_summary = summary.unwrap_or_default();
                 let clean = cap_notification_body(raw_summary, bundle);
                 if clean.is_empty() {
-                    title.clone()
+                    safe_title.clone()
                 } else {
                     clean
                 }
@@ -463,7 +465,7 @@ pub fn plan_macos_notification(
             MacNotificationPlan {
                 should_deliver: true,
                 identifier: "totaldrop.mac.done",
-                title: bundle.sanitize_filename(&title),
+                title: safe_title,
                 body,
             }
         }

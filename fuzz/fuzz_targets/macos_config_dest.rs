@@ -6,9 +6,11 @@
 //! and Send-text length/Bidi inspectors (`validate_transfer_config`,
 //! `validate_destination_path`, `inspect_send_text`).
 
+use std::path::{Component, Path};
+
 use libfuzzer_sys::fuzz_target;
 use totaldrop_macos_bridge::{
-    MacLocalizationBundle, MacTransferConfig, inspect_send_text, validate_destination_path,
+    MacLocalizationBundle, MacTransferConfig, inspect_send_text, validate_destination_path_lexical,
     validate_transfer_config,
 };
 
@@ -42,13 +44,20 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let dest = validate_destination_path(rest, &bundle);
+    // Pure lexical validation only — never perform live host filesystem syscalls while fuzzing.
+    let dest = validate_destination_path_lexical(rest, &bundle);
     if dest.ok {
         let norm = dest.normalized_path.as_deref().unwrap_or_default();
         assert!(norm.starts_with('/'));
-        assert!(!norm.contains(".."));
+        assert!(!norm.contains('\0'));
+        assert!(!norm.chars().any(char::is_control));
+        assert!(
+            !Path::new(norm)
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        );
     }
 
     let check = inspect_send_text(raw, &bundle);
-    assert_eq!(check.too_long, !check.ok);
+    assert_eq!(check.ok, !raw.is_empty() && !check.too_long);
 });

@@ -969,11 +969,11 @@ pub struct MacDestinationValidation {
     pub message: Option<String>,
 }
 
-/// Validates a macOS receive destination folder path strictly in Rust:
-/// rejects control/NUL chars, relative or `..` paths, symlink targets, and
-/// unwritable/read-only locations using [`totaldrop_core::check_destination`].
+/// Lexically validates a macOS receive destination folder path strictly in Rust
+/// without touching the host filesystem: rejects empty paths, NUL/control
+/// characters, relative paths, and parent-directory (`..`) components.
 #[must_use]
-pub fn validate_destination_path(
+pub fn validate_destination_path_lexical(
     raw_path: &str,
     bundle: &MacLocalizationBundle,
 ) -> MacDestinationValidation {
@@ -1010,6 +1010,30 @@ pub fn validate_destination_path(
             message: Some(bundle.text("errorStorage")),
         };
     }
+
+    MacDestinationValidation {
+        ok: true,
+        normalized_path: Some(effective_str.to_owned()),
+        display_path,
+        message: None,
+    }
+}
+
+/// Validates a macOS receive destination folder path strictly in Rust:
+/// rejects control/NUL chars, relative or `..` paths, symlink targets, and
+/// unwritable/read-only locations using [`totaldrop_core::check_destination`].
+#[must_use]
+pub fn validate_destination_path(
+    raw_path: &str,
+    bundle: &MacLocalizationBundle,
+) -> MacDestinationValidation {
+    let lexical = validate_destination_path_lexical(raw_path, bundle);
+    if !lexical.ok {
+        return lexical;
+    }
+    let display_path = lexical.display_path;
+    let effective_str = lexical.normalized_path.unwrap_or_else(|| "/".to_owned());
+    let path = Path::new(&effective_str);
 
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
