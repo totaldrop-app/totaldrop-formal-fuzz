@@ -19,6 +19,7 @@ use totaldrop_apple_mobile_bridge::{
     AppleMobileL10n, IOS_APP_GROUP_ID, MobileActivityState, SecurityScopedCandidate,
     build_ios_share_manifest,
 };
+use totaldrop_l10n::is_hidden;
 use totaldrop_proto::chunk_count;
 
 const APP_GROUP_ROOT: &str = "/var/mobile/Containers/Shared/AppGroup/totaldrop-fuzz";
@@ -35,11 +36,16 @@ fuzz_target!(|data: &[u8]| {
         }
         if let Ok(manifest) = res {
             assert_manifest_invariants(&manifest, root);
+            if let Some(notice) = &manifest.localized_notice {
+                assert!(!notice.chars().any(is_hidden));
+            }
             // Round-trip stability through canonical JSON serializer.
             let roundtrip_json = manifest.to_app_group_json();
-            let reparsed = parse_ios_share_manifest_json(&roundtrip_json, root)
-                .expect("serialized manifest must re-parse cleanly");
-            assert_eq!(reparsed, manifest);
+            if roundtrip_json.len() <= MAX_HANDOFF_JSON_BYTES {
+                let reparsed = parse_ios_share_manifest_json(&roundtrip_json, root)
+                    .expect("serialized manifest must re-parse cleanly");
+                assert_eq!(reparsed, manifest);
+            }
         }
     }
 

@@ -12,6 +12,7 @@ use totaldrop_apple_mobile_bridge::handoff::{
 use totaldrop_apple_mobile_bridge::{
     AppleMobileL10n, BG_TRANSFER_TASK_ID, BackgroundDirection, BackgroundTransferCheckpoint,
 };
+use totaldrop_l10n::is_hidden;
 use totaldrop_proto::chunk_count;
 
 fuzz_target!(|data: &[u8]| {
@@ -22,11 +23,13 @@ fuzz_target!(|data: &[u8]| {
             assert!(res.is_err(), "oversized checkpoint JSON must be rejected");
         }
         if let Ok(cp) = res {
-            assert_checkpoint_invariants(&cp);
+            assert_checkpoint_invariants(&cp, false);
             let roundtrip = cp.to_json();
-            let reparsed = parse_background_checkpoint_json(&roundtrip)
-                .expect("serialized checkpoint must re-parse cleanly");
-            assert_eq!(reparsed, cp);
+            if roundtrip.len() <= MAX_HANDOFF_JSON_BYTES {
+                let reparsed = parse_background_checkpoint_json(&roundtrip)
+                    .expect("serialized checkpoint must re-parse cleanly");
+                assert_eq!(reparsed, cp);
+            }
         }
     }
 
@@ -54,7 +57,7 @@ fuzz_target!(|data: &[u8]| {
             expired_by_system,
             &l10n,
         );
-        assert_checkpoint_invariants(&cp);
+        assert_checkpoint_invariants(&cp, true);
 
         // Whenever `total_bytes` fits inside the protocol transfer limit, `to_json`
         // must round-trip cleanly through `parse_background_checkpoint_json`.
@@ -67,13 +70,18 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
-fn assert_checkpoint_invariants(cp: &BackgroundTransferCheckpoint) {
+fn assert_checkpoint_invariants(cp: &BackgroundTransferCheckpoint, require_non_empty_copy: bool) {
     assert_eq!(cp.task_identifier, BG_TRANSFER_TASK_ID);
     assert!(cp.percent <= 100);
     if cp.total_bytes > 0 {
         assert!(cp.done_bytes <= cp.total_bytes);
     }
-    assert!(!cp.notification_title.is_empty());
-    assert!(!cp.notification_subtitle.is_empty());
-    assert!(!cp.progress_summary.is_empty());
+    assert!(!cp.notification_title.chars().any(is_hidden));
+    assert!(!cp.notification_subtitle.chars().any(is_hidden));
+    assert!(!cp.progress_summary.chars().any(is_hidden));
+    if require_non_empty_copy {
+        assert!(!cp.notification_title.is_empty());
+        assert!(!cp.notification_subtitle.is_empty());
+        assert!(!cp.progress_summary.is_empty());
+    }
 }

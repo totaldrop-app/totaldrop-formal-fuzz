@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 [package]
 name = "totaldrop-apple-mobile-bridge"
 description = "Safe Rust bridge for TotalDrop on iOS, iPadOS, and tvOS: Universal Links, Share Extension manifests, background checkpoints, 10-foot pairing, and 35-language Dynamic Type strings"
