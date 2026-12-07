@@ -10,8 +10,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-totaldrop-proto = { path = "../crates/totaldrop-proto" }
-totaldrop-l10n = { path = "../crates/totaldrop-l10n" }
+totaldrop-apple-mobile-bridge = { version = "0.2.0-beta.5", path = "../crates/totaldrop-apple-mobile-bridge" }
+totaldrop-proto = { version = "0.2.0-beta.5", path = "../crates/totaldrop-proto" }
+totaldrop-l10n = { version = "0.2.0-beta.5", path = "../crates/totaldrop-l10n" }
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [[bin]]
 name = "path"
@@ -51,6 +55,34 @@ bench = false
 [[bin]]
 name = "portmap"
 path = "fuzz_targets/portmap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_share_manifest"
+path = "fuzz_targets/apple_mobile_share_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_universal_link"
+path = "fuzz_targets/apple_mobile_universal_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_checkpoint"
+path = "fuzz_targets/apple_mobile_checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_mobile_sanitization"
+path = "fuzz_targets/apple_mobile_sanitization.rs"
 test = false
 doc = false
 bench = false
