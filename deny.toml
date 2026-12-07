@@ -27,9 +27,15 @@ allow = [
     "ISC",
     # webpki-roots (the Mozilla root list as data): permissive, compatible.
     "CDLA-Permissive-2.0",
+    # Workspace platform bridge crates (macOS / Apple mobile) in this GPL-3.0-or-later repo.
+    "GPL-3.0-or-later",
 ]
-# All workspace crates under crates/* are dual-licensed MIT OR Apache-2.0.
-exceptions = []
+exceptions = [
+    # libfuzzer-sys (LLVM libFuzzer runtime, fuzzing-only harness):
+    # licensed "(MIT OR Apache-2.0) AND NCSA" (OSI-approved, FSF Free/Libre,
+    # GPL-3.0-or-later compatible).
+    { allow = ["NCSA"], crate = "libfuzzer-sys" },
+]
 
 [bans]
 multiple-versions = "warn"
