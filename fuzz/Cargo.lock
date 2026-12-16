@@ -1737,9 +1737,13 @@ name = "totaldrop-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "serde",
+ "serde_json",
+ "totaldrop-core",
  "totaldrop-l10n",
  "totaldrop-macos-bridge",
  "totaldrop-proto",
+ "totaldrop-windows-bridge",
 ]
 
 [[package]]
@@ -1774,6 +1778,19 @@ dependencies = [
  "ciborium",
  "getrandom 0.4.3",
  "unicode-normalization",
+]
+
+[[package]]
+name = "totaldrop-windows-bridge"
+version = "0.2.0-beta.5"
+dependencies = [
+ "icu_locale",
+ "serde",
+ "serde_json",
+ "tokio",
+ "totaldrop-core",
+ "totaldrop-l10n",
+ "totaldrop-proto",
 ]
 
 [[package]]
