@@ -490,6 +490,16 @@ impl PreparedSend {
         )
     }
 
+    /// Leave the claimed mailbox without waiting for a receiver.
+    ///
+    /// Bounded by the rendezvous close timeout so cancellation cleanup cannot
+    /// stall indefinitely.
+    pub async fn close(self) {
+        self.mailbox
+            .close(totaldrop_proto::wire::Mood::Lonely)
+            .await;
+    }
+
     /// Wait for the receiver and send.
     pub async fn run(self, events: Events) -> Result<SendReport> {
         self.run_with(events, Stop::new()).await

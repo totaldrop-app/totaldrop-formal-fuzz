@@ -13,7 +13,6 @@ use totaldrop_apple_mobile_bridge::{
     AppleMobileL10n, BG_TRANSFER_TASK_ID, BackgroundDirection, BackgroundTransferCheckpoint,
 };
 use totaldrop_l10n::is_hidden;
-use totaldrop_proto::chunk_count;
 
 fuzz_target!(|data: &[u8]| {
     // 1. Fuzz raw untrusted checkpoint JSON directly.
@@ -57,16 +56,13 @@ fuzz_target!(|data: &[u8]| {
             expired_by_system,
             &l10n,
         );
+        assert_eq!(cp.expired_by_system, expired_by_system);
         assert_checkpoint_invariants(&cp, true);
 
-        // Whenever `total_bytes` fits inside the protocol transfer limit, `to_json`
-        // must round-trip cleanly through `parse_background_checkpoint_json`.
-        if chunk_count(cp.total_bytes).is_some() {
-            let json = cp.to_json();
-            let reparsed = parse_background_checkpoint_json(&json)
-                .expect("captured checkpoint within protocol limits must round-trip");
-            assert_eq!(reparsed, cp);
-        }
+        let json = cp.to_json();
+        let reparsed = parse_background_checkpoint_json(&json)
+            .expect("captured checkpoint must round-trip cleanly");
+        assert_eq!(reparsed, cp);
     }
 });
 

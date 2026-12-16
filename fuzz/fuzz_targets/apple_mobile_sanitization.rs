@@ -30,11 +30,15 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // 2. Received-text sanitization must respect `MAX_INLINE_TEXT_CHARS` and strip
-    //    or reveal dangerous controls while keeping valid UTF-8.
-    let (display_text, shortened, _had_hidden) = l10n.sanitize_received_text(raw);
+    //    or reveal dangerous controls while permitting '\n' and '\t'.
+    let (display_text, _shortened, _had_hidden) = l10n.sanitize_received_text(raw);
     assert!(display_text.chars().count() <= MAX_INLINE_TEXT_CHARS);
-    if !shortened {
-        assert!(display_text.chars().count() <= MAX_INLINE_TEXT_CHARS);
+    for ch in display_text.chars() {
+        assert!(
+            !is_dangerous_text_scalar(ch),
+            "sanitize_received_text leaked dangerous scalar U+{:04X} in {display_text:?}",
+            u32::from(ch)
+        );
     }
 
     // 3. Outbound send-text inspection invariants.
@@ -47,6 +51,14 @@ fuzz_target!(|data: &[u8]| {
     );
     assert_eq!(inspection.too_long, inspection.too_long_message.is_some());
     assert!(inspection.preview.chars().count() <= MAX_INLINE_TEXT_CHARS);
+    for ch in inspection.preview.chars() {
+        assert!(
+            !is_dangerous_text_scalar(ch),
+            "inspect_send_text preview leaked dangerous scalar U+{:04X} in {:?}",
+            u32::from(ch),
+            inspection.preview
+        );
+    }
 
     // 4. BIP-39 word autocomplete invariants (bounded count, lowercase ASCII,
     //    every suggestion starts with `word_prefix`).
@@ -65,6 +77,10 @@ fuzz_target!(|data: &[u8]| {
     assert!(safe_str.unlimited_lines);
     assert!(safe_str.min_tap_height_pt >= 44);
 });
+
+fn is_dangerous_text_scalar(ch: char) -> bool {
+    !matches!(ch, '\n' | '\t') && is_dangerous_bidi_or_control(ch)
+}
 
 fn is_dangerous_bidi_or_control(ch: char) -> bool {
     let code = u32::from(ch);

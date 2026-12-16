@@ -40,8 +40,8 @@ fuzz_target!(|data: &[u8]| {
                 assert!(!notice.chars().any(is_hidden));
             }
             // Round-trip stability through canonical JSON serializer.
-            let roundtrip_json = manifest.to_app_group_json();
-            if roundtrip_json.len() <= MAX_HANDOFF_JSON_BYTES {
+            if let Ok(roundtrip_json) = manifest.to_app_group_json() {
+                assert!(roundtrip_json.len() <= MAX_HANDOFF_JSON_BYTES);
                 let reparsed = parse_ios_share_manifest_json(&roundtrip_json, root)
                     .expect("serialized manifest must re-parse cleanly");
                 assert_eq!(reparsed, manifest);
@@ -78,14 +78,13 @@ fuzz_target!(|data: &[u8]| {
         assert!(built.rejected_busy);
         assert!(built.entries.is_empty());
     }
-    let json = built.to_app_group_json();
-    if let Ok(parsed) = parse_ios_share_manifest_json(&json, root) {
-        assert_manifest_invariants(&parsed, root);
-        assert_eq!(parsed.app_group, built.app_group);
-        assert_eq!(parsed.entries, built.entries);
-        assert_eq!(parsed.total_bytes, built.total_bytes);
-        assert_eq!(parsed.rejected_busy, built.rejected_busy);
-    }
+    let json = built
+        .to_app_group_json()
+        .expect("small generated manifest must fit within MAX_HANDOFF_JSON_BYTES");
+    let parsed = parse_ios_share_manifest_json(&json, root)
+        .expect("generated manifest must re-parse cleanly");
+    assert_manifest_invariants(&parsed, root);
+    assert_eq!(parsed, built);
 });
 
 fn assert_manifest_invariants(

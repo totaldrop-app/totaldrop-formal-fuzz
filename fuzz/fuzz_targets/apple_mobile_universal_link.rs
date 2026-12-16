@@ -97,9 +97,23 @@ fuzz_target!(|data: &[u8]| {
     let spoken = format_voiceover_code(raw);
     assert!(!spoken.contains('-'));
 
-    // 4. Fuzz rendezvous/relay server URL validator: every accepted URL must be
-    //    strictly printable ASCII and pass `validate_server_url` idempotently.
-    if let Ok(normalized) = MobileTransferConfig::validate_server_url(raw) {
+    // 4. Fuzz rendezvous base URL and relay URL validators independently:
+    //    every accepted URL must be printable ASCII and idempotent, and
+    //    rendezvous bases must reject query strings and fragments.
+    if let Ok(normalized) = MobileTransferConfig::validate_rendezvous_url(raw) {
+        assert!(!normalized.is_empty());
+        assert!(normalized.bytes().all(|b| (0x21..=0x7E).contains(&b)));
+        assert!(!normalized.contains('?') && !normalized.contains('#'));
+        assert!(
+            normalized.starts_with("wss://") || normalized.starts_with("ws://"),
+            "unexpected scheme accepted: {normalized:?}"
+        );
+        assert_eq!(
+            MobileTransferConfig::validate_rendezvous_url(&normalized),
+            Ok(normalized)
+        );
+    }
+    if let Ok(normalized) = MobileTransferConfig::validate_relay_url(raw) {
         assert!(!normalized.is_empty());
         assert!(normalized.bytes().all(|b| (0x21..=0x7E).contains(&b)));
         assert!(
@@ -107,7 +121,7 @@ fuzz_target!(|data: &[u8]| {
             "unexpected scheme accepted: {normalized:?}"
         );
         assert_eq!(
-            MobileTransferConfig::validate_server_url(&normalized),
+            MobileTransferConfig::validate_relay_url(&normalized),
             Ok(normalized)
         );
     }

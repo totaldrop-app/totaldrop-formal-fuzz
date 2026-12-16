@@ -195,8 +195,12 @@ pub struct IosShareManifest {
 
 impl IosShareManifest {
     /// Serializes this manifest to UTF-8 JSON for atomic write into the App Group container.
-    #[must_use]
-    pub fn to_app_group_json(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError::PayloadTooLarge`] if the serialized JSON (including
+    /// entries, skipped metadata, and notice) exceeds [`MAX_HANDOFF_JSON_BYTES`].
+    pub fn to_app_group_json(&self) -> Result<String, HandoffError> {
         let items: Vec<Value> = self
             .entries
             .iter()
@@ -220,7 +224,7 @@ impl IosShareManifest {
                 })
             })
             .collect();
-        json!({
+        let serialized = json!({
             "appGroup": self.app_group,
             "totalBytes": self.total_bytes,
             "skippedCount": self.skipped.len(),
@@ -229,8 +233,22 @@ impl IosShareManifest {
             "rejectedBusy": self.rejected_busy,
             "entries": items,
         })
-        .to_string()
+        .to_string();
+        if serialized.len() > MAX_HANDOFF_JSON_BYTES {
+            return Err(HandoffError::PayloadTooLarge {
+                byte_len: serialized.len(),
+            });
+        }
+        Ok(serialized)
     }
+}
+
+fn push_skipped(
+    skipped: &mut Vec<(String, ShareExtensionSkipReason)>,
+    original_name: &str,
+    reason: ShareExtensionSkipReason,
+) {
+    skipped.push((totaldrop_l10n::reveal_controls(original_name), reason));
 }
 
 /// Builds a validated [`IosShareManifest`] from security-scoped URLs staged into `app_group_root`.
@@ -252,6 +270,7 @@ pub fn build_ios_share_manifest(
         };
     }
 
+    let root_valid = handoff::validate_app_group_root(app_group_root).is_ok();
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
     let mut seen_keys = BTreeSet::new();
@@ -259,59 +278,95 @@ pub fn build_ios_share_manifest(
 
     for item in candidates {
         if entries.len() >= limits::MAX_ENTRIES {
-            skipped.push((
-                item.original_name.clone(),
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
                 ShareExtensionSkipReason::EntryLimitReached,
-            ));
+            );
             continue;
         }
         if !item.security_scope_granted {
-            skipped.push((
-                item.original_name.clone(),
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
                 ShareExtensionSkipReason::SecurityScopeDenied,
-            ));
+            );
             continue;
         }
-        if !item.staged_path.starts_with(app_group_root)
-            || item
-                .staged_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            skipped.push((
-                item.original_name.clone(),
+        if !root_valid {
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
                 ShareExtensionSkipReason::OutsideAppGroupContainer,
-            ));
+            );
             continue;
         }
+        let Some(raw_staged) = item.staged_path.to_str() else {
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
+                ShareExtensionSkipReason::UnsafeName,
+            );
+            continue;
+        };
+        let staged_path = match handoff::validate_confined_staged_path(raw_staged, app_group_root) {
+            Ok(valid) => valid,
+            Err(HandoffError::UnsafeStagedPath { .. }) => {
+                push_skipped(
+                    &mut skipped,
+                    &item.original_name,
+                    ShareExtensionSkipReason::UnsafeName,
+                );
+                continue;
+            }
+            Err(_) => {
+                push_skipped(
+                    &mut skipped,
+                    &item.original_name,
+                    ShareExtensionSkipReason::OutsideAppGroupContainer,
+                );
+                continue;
+            }
+        };
         let Some(safe): Option<SafePath> = validate_path(&[item.original_name.as_str()]).ok()
         else {
-            skipped.push((
-                item.original_name.clone(),
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
                 ShareExtensionSkipReason::UnsafeName,
-            ));
+            );
             continue;
         };
         let Some(chunks) = chunk_count(item.byte_size) else {
-            skipped.push((
-                item.original_name.clone(),
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
                 ShareExtensionSkipReason::UnsafeName,
-            ));
+            );
+            continue;
+        };
+        let Some(next_total) = total_bytes.checked_add(item.byte_size) else {
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
+                ShareExtensionSkipReason::EntryLimitReached,
+            );
             continue;
         };
         let safe_name = safe.segments().first().cloned().unwrap_or_default();
         let collision_key = safe.collision_key();
         if !seen_keys.insert(collision_key.clone()) {
-            skipped.push((
-                item.original_name.clone(),
+            push_skipped(
+                &mut skipped,
+                &item.original_name,
                 ShareExtensionSkipReason::DuplicateNameCollision,
-            ));
+            );
             continue;
         }
 
-        total_bytes = total_bytes.saturating_add(item.byte_size);
+        total_bytes = next_total;
         entries.push(ManifestEntry {
-            staged_path: item.staged_path.clone(),
+            staged_path,
             safe_name,
             collision_key,
             byte_size: item.byte_size,
@@ -359,11 +414,7 @@ pub struct BackgroundTransferCheckpoint {
     pub done_bytes: u64,
     /// Total expected bytes across the offer.
     pub total_bytes: u64,
-    /// Completed 1 MiB protocol chunks (`totaldrop_proto::limits::CHUNK_SIZE`).
-    pub completed_chunks: u64,
-    /// Total protocol chunks across the transfer.
-    pub total_chunks: u64,
-    /// Clamped integer percentage `0..=100`.
+    /// Clamped integer percentage `0..=100` computed from `done_bytes` and `total_bytes`.
     pub percent: u8,
     /// Localized Live Activity / background notification title (`transferNoticeSending` or `transferNoticeReceiving`).
     pub notification_title: String,
@@ -373,6 +424,29 @@ pub struct BackgroundTransferCheckpoint {
     pub progress_summary: String,
     /// Whether iOS invoked the background task expiration handler.
     pub expired_by_system: bool,
+}
+
+pub(crate) fn normalize_progress_bytes(done_bytes: u64, total_bytes: u64) -> u64 {
+    if total_bytes > 0 {
+        done_bytes.min(total_bytes)
+    } else {
+        done_bytes
+    }
+}
+
+pub(crate) fn compute_percent(done_bytes: u64, total_bytes: u64) -> u8 {
+    let clamped_done = normalize_progress_bytes(done_bytes, total_bytes);
+    let percent_u64 = if total_bytes == 0 {
+        if clamped_done == 0 { 0 } else { 100 }
+    } else {
+        u128::from(clamped_done)
+            .saturating_mul(100)
+            .checked_div(u128::from(total_bytes))
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(100)
+            .min(100)
+    };
+    u8::try_from(percent_u64).unwrap_or(100)
 }
 
 impl BackgroundTransferCheckpoint {
@@ -385,24 +459,8 @@ impl BackgroundTransferCheckpoint {
         expired_by_system: bool,
         l10n: &AppleMobileL10n,
     ) -> Self {
-        let clamped_done = if total_bytes > 0 {
-            done_bytes.min(total_bytes)
-        } else {
-            done_bytes
-        };
-        let percent_u64 = if total_bytes == 0 {
-            if done_bytes == 0 { 0 } else { 100 }
-        } else {
-            u128::from(clamped_done)
-                .saturating_mul(100)
-                .checked_div(u128::from(total_bytes))
-                .and_then(|v| u64::try_from(v).ok())
-                .unwrap_or(100)
-                .min(100)
-        };
-        let percent = u8::try_from(percent_u64).unwrap_or(100);
-        let completed_chunks = clamped_done.checked_div(limits::CHUNK_SIZE).unwrap_or(0);
-        let total_chunks = chunk_count(total_bytes).unwrap_or(limits::MAX_CHUNKS);
+        let clamped_done = normalize_progress_bytes(done_bytes, total_bytes);
+        let percent = compute_percent(clamped_done, total_bytes);
         let title_key = match direction {
             BackgroundDirection::Sending => "transferNoticeSending",
             BackgroundDirection::Receiving => "transferNoticeReceiving",
@@ -415,8 +473,6 @@ impl BackgroundTransferCheckpoint {
             direction,
             done_bytes: clamped_done,
             total_bytes,
-            completed_chunks,
-            total_chunks,
             percent,
             notification_title: l10n.text(title_key),
             notification_subtitle: l10n.text("transferNoticeBody"),
@@ -437,8 +493,6 @@ impl BackgroundTransferCheckpoint {
             "direction": dir,
             "doneBytes": self.done_bytes,
             "totalBytes": self.total_bytes,
-            "completedChunks": self.completed_chunks,
-            "totalChunks": self.total_chunks,
             "percent": self.percent,
             "notificationTitle": self.notification_title,
             "notificationSubtitle": self.notification_subtitle,
@@ -823,11 +877,36 @@ pub struct CodeSuggestions {
 /// Maximum number of BIP-39 words in the TotalDrop wordlist (`0..2048`).
 const BIP39_WORD_COUNT: u16 = 2048;
 
+fn is_valid_completed_word(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.bytes().all(|b| b.is_ascii_digit()) {
+        return token.parse::<u16>().is_ok_and(|i| i < BIP39_WORD_COUNT);
+    }
+    if !token.is_ascii() {
+        return false;
+    }
+    let lower = token.to_ascii_lowercase();
+    let mut lo: u16 = 0;
+    let mut hi: u16 = BIP39_WORD_COUNT;
+    while lo < hi {
+        let mid = lo.saturating_add(hi.saturating_sub(lo).checked_div(2).unwrap_or(0));
+        match english_word(mid).map(|w| w.cmp(lower.as_str())) {
+            Some(std::cmp::Ordering::Equal) => return true,
+            Some(std::cmp::Ordering::Less) => lo = mid.saturating_add(1),
+            Some(std::cmp::Ordering::Greater) | None => hi = mid,
+        }
+    }
+    false
+}
+
 /// Suggests English BIP-39 words for the active word slot of a partially typed
 /// transfer code (for example `"7-har"` or `"7-harbor-ro"`).
 ///
-/// Suggestions are emitted only after a valid numeric nameplate followed by `-`
-/// or whitespace and at least one ASCII letter, up to three words total.
+/// Suggestions are emitted only after a valid positive numeric nameplate and valid
+/// completed words (matching [`TransferCode::parse`]), followed by `-` or whitespace
+/// and at least one ASCII letter, up to three words total.
 #[must_use]
 pub fn suggest_code_words(partial_input: &str, max_results: usize) -> CodeSuggestions {
     let empty = CodeSuggestions {
@@ -863,12 +942,12 @@ pub fn suggest_code_words(partial_input: &str, max_results: usize) -> CodeSugges
     let Some((first, rest)) = parts.split_first() else {
         return empty;
     };
-    if first.is_empty()
-        || !first.bytes().all(|b| b.is_ascii_digit())
-        || first.parse::<u32>().is_err()
-    {
+    if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
         return empty;
     }
+    let Some(nameplate) = first.parse::<u32>().ok().filter(|n| *n > 0) else {
+        return empty;
+    };
     let Some((active_raw, completed_words)) = rest.split_last() else {
         return empty;
     };
@@ -877,9 +956,11 @@ pub fn suggest_code_words(partial_input: &str, max_results: usize) -> CodeSugges
         return empty;
     }
 
-    let mut completed_prefix = String::from(*first);
-    completed_prefix.push('-');
+    let mut completed_prefix = format!("{nameplate}-");
     for w in completed_words {
+        if !is_valid_completed_word(w) {
+            return empty;
+        }
         completed_prefix.push_str(&w.to_ascii_lowercase());
         completed_prefix.push('-');
     }
@@ -978,7 +1059,7 @@ impl Default for MobileTransferConfig {
 }
 
 impl MobileTransferConfig {
-    /// Validates and normalizes a rendezvous or relay server URL through
+    /// Validates and normalizes a relay WebSocket URL through
     /// [`totaldrop_core::relay::check_url`] (`wss://`, or loopback `ws://` for
     /// tests), rejecting non-printable ASCII and control characters.
     ///
@@ -986,7 +1067,7 @@ impl MobileTransferConfig {
     ///
     /// Returns a static error reason when `raw` is empty, contains disallowed
     /// characters, or fails `totaldrop_core::relay::check_url`.
-    pub fn validate_server_url(raw: &str) -> Result<String, &'static str> {
+    pub fn validate_relay_url(raw: &str) -> Result<String, &'static str> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err("server URL must not be empty");
@@ -999,7 +1080,55 @@ impl MobileTransferConfig {
         Ok(trimmed.to_owned())
     }
 
-    /// Whether `raw` is a valid rendezvous or relay server URL.
+    /// Whether `raw` is a valid relay WebSocket URL.
+    #[must_use]
+    pub fn is_valid_relay_url(raw: &str) -> bool {
+        Self::validate_relay_url(raw).is_ok()
+    }
+
+    /// Validates and normalizes a rendezvous base WebSocket URL (`wss://`, or
+    /// loopback `ws://` for tests).
+    ///
+    /// Because `totaldrop_core::rendezvous` appends `/v0/allocate` and
+    /// `/v0/mailbox/<n>` directly to the base URL string, queries (`?`) and
+    /// fragments (`#`) are rejected so endpoint suffixes always land in the
+    /// URI path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a static error reason when `raw` fails [`Self::validate_relay_url`]
+    /// or contains a query string or fragment.
+    pub fn validate_rendezvous_url(raw: &str) -> Result<String, &'static str> {
+        let normalized = Self::validate_relay_url(raw)?;
+        if normalized.contains('?') || normalized.contains('#') {
+            return Err("rendezvous base URL must not contain a query or fragment");
+        }
+        let endpoint = format!(
+            "{}{}",
+            normalized.trim_end_matches('/'),
+            totaldrop_core::rendezvous::ALLOCATE_PATH
+        );
+        totaldrop_core::relay::check_url(&endpoint)
+            .map_err(|_| "rendezvous base URL produces an invalid endpoint")?;
+        Ok(normalized)
+    }
+
+    /// Whether `raw` is a valid rendezvous base WebSocket URL.
+    #[must_use]
+    pub fn is_valid_rendezvous_url(raw: &str) -> bool {
+        Self::validate_rendezvous_url(raw).is_ok()
+    }
+
+    /// Validates and normalizes the rendezvous `server` base URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns a static error reason when `raw` is not a valid rendezvous base URL.
+    pub fn validate_server_url(raw: &str) -> Result<String, &'static str> {
+        Self::validate_rendezvous_url(raw)
+    }
+
+    /// Whether `raw` is a valid rendezvous `server` base URL.
     #[must_use]
     pub fn is_valid_server_url(raw: &str) -> bool {
         Self::validate_server_url(raw).is_ok()
@@ -1085,11 +1214,16 @@ pub async fn prepare_mobile_send(
         return Err(CoreError::Stopped);
     }
     let opts = config.send_options();
-    tokio::select! {
+    let prepared = tokio::select! {
         biased;
-        res = PreparedSend::new(&opts, staged_files) => res,
-        () = token.as_core_stop().stopped() => Err(CoreError::Stopped),
+        res = PreparedSend::new(&opts, staged_files) => res?,
+        () = token.as_core_stop().stopped() => return Err(CoreError::Stopped),
+    };
+    if token.is_cancelled() {
+        prepared.close().await;
+        return Err(CoreError::Stopped);
     }
+    Ok(prepared)
 }
 
 /// Connects to a sender's mailbox on iOS, iPadOS, or tvOS via [`totaldrop_core::IncomingOffer::connect_with`].
@@ -1227,13 +1361,13 @@ mod tests {
         );
         assert!(manifest.localized_notice.is_some());
 
-        let parsed: Value = serde_json::from_str(&manifest.to_app_group_json()).unwrap();
+        let parsed: Value = serde_json::from_str(&manifest.to_app_group_json().unwrap()).unwrap();
         assert_eq!(parsed["appGroup"], IOS_APP_GROUP_ID);
         assert_eq!(parsed["skippedCount"], 2);
     }
 
     #[test]
-    fn ios_share_manifest_rejects_case_collisions_and_busy_main_app() {
+    fn ios_share_manifest_rejects_case_collisions_unsafe_staged_paths_and_oversized_json() {
         let l10n = en_l10n();
         let group_root = Path::new("/AppGroup/Inbox");
         let candidates = vec![
@@ -1249,13 +1383,41 @@ mod tests {
                 byte_size: 200,
                 security_scope_granted: true,
             },
+            // Trailing dot on intermediate staged-path segment fails protocol rules.
+            SecurityScopedCandidate {
+                staged_path: group_root.join("import./report.pdf"),
+                original_name: "report.pdf".to_owned(),
+                byte_size: 256,
+                security_scope_granted: true,
+            },
+            // Skipped name containing control character is sanitized consistently.
+            SecurityScopedCandidate {
+                staged_path: group_root.join("c/draft.pdf"),
+                original_name: "draft\t.pdf".to_owned(),
+                byte_size: 128,
+                security_scope_granted: false,
+            },
         ];
         let manifest =
             build_ios_share_manifest(group_root, &candidates, MobileActivityState::Idle, &l10n);
         assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.skipped.len(), 3);
         assert_eq!(
             manifest.skipped[0].1,
             ShareExtensionSkipReason::DuplicateNameCollision
+        );
+        assert_eq!(manifest.skipped[1].1, ShareExtensionSkipReason::UnsafeName);
+        assert_eq!(
+            manifest.skipped[2],
+            (
+                "draft<U+0009>.pdf".to_owned(),
+                ShareExtensionSkipReason::SecurityScopeDenied
+            )
+        );
+        let serialized = manifest.to_app_group_json().unwrap();
+        assert_eq!(
+            parse_ios_share_manifest_json(&serialized, group_root),
+            Ok(manifest)
         );
 
         let busy = build_ios_share_manifest(
@@ -1266,10 +1428,33 @@ mod tests {
         );
         assert!(busy.rejected_busy);
         assert!(busy.entries.is_empty());
+
+        // Oversized batch (10,000 entries with 180-byte names > 4 MiB JSON) fails before write.
+        let large_candidates: Vec<SecurityScopedCandidate> = (0..limits::MAX_ENTRIES)
+            .map(|i| {
+                let name = format!("f{i:05}_{}.bin", "a".repeat(168));
+                SecurityScopedCandidate {
+                    staged_path: group_root.join("0").join(&name),
+                    original_name: name,
+                    byte_size: 1,
+                    security_scope_granted: true,
+                }
+            })
+            .collect();
+        let oversized = build_ios_share_manifest(
+            group_root,
+            &large_candidates,
+            MobileActivityState::Idle,
+            &l10n,
+        );
+        assert!(matches!(
+            oversized.to_app_group_json(),
+            Err(HandoffError::PayloadTooLarge { byte_len }) if byte_len > MAX_HANDOFF_JSON_BYTES
+        ));
     }
 
     #[test]
-    fn background_checkpoint_computes_chunks_and_localized_live_activity_labels() {
+    fn background_checkpoint_computes_bytes_percent_and_localized_live_activity_labels() {
         let fr = AppleMobileL10n::from_apple_preferences(&["fr-FR".to_owned()], Some("fr_FR"));
         let chunk = limits::CHUNK_SIZE;
         let cp = BackgroundTransferCheckpoint::capture(
@@ -1280,15 +1465,17 @@ mod tests {
             &fr,
         );
         assert_eq!(cp.task_identifier, BG_TRANSFER_TASK_ID);
+        assert_eq!(cp.done_bytes, chunk.saturating_mul(2));
+        assert_eq!(cp.total_bytes, chunk.saturating_mul(4));
         assert_eq!(cp.percent, 50);
-        assert_eq!(cp.completed_chunks, 2);
-        assert_eq!(cp.total_chunks, 4);
         assert!(!cp.notification_title.is_empty());
         assert_ne!(cp.notification_title, "transferNoticeSending");
 
         let json_val: Value = serde_json::from_str(&cp.to_json()).unwrap();
         assert_eq!(json_val["percent"], 50);
         assert_eq!(json_val["direction"], "sending");
+        assert!(json_val.get("completedChunks").is_none());
+        assert!(json_val.get("totalChunks").is_none());
     }
 
     #[test]
@@ -1397,13 +1584,23 @@ mod tests {
     }
 
     #[test]
-    fn server_url_validation_enforces_wss_or_loopback_and_printable_ascii() {
+    fn server_url_validation_enforces_wss_or_loopback_and_rendezvous_path_safety() {
         assert_eq!(
             MobileTransferConfig::validate_server_url("  wss://rendezvous.example/v0  "),
             Ok("wss://rendezvous.example/v0".to_owned())
         );
-        assert!(MobileTransferConfig::is_valid_server_url(
+        assert!(MobileTransferConfig::is_valid_rendezvous_url(
             "ws://127.0.0.1:8787"
+        ));
+        assert!(!MobileTransferConfig::is_valid_rendezvous_url(
+            "wss://example.com/base?region=us"
+        ));
+        assert!(!MobileTransferConfig::is_valid_rendezvous_url(
+            "wss://example.com/base#frag"
+        ));
+        // Relay URLs do not append mailbox path segments, so query strings remain permitted.
+        assert!(MobileTransferConfig::is_valid_relay_url(
+            "wss://relay.example/v0/relay?region=us"
         ));
         assert!(!MobileTransferConfig::is_valid_server_url(""));
         assert!(!MobileTransferConfig::is_valid_server_url(
@@ -1432,6 +1629,20 @@ mod tests {
         assert_eq!(second.word_prefix, "ro");
         assert!(second.suggestions.len() <= 5);
         assert!(second.suggestions.iter().all(|w| w.starts_with("ro")));
+
+        // Numeric word index in completed slot is valid per TransferCode::parse.
+        let numeric_word = suggest_code_words("7-840-ro", 5);
+        assert_eq!(numeric_word.completed_prefix, "7-840-");
+        assert!(!numeric_word.suggestions.is_empty());
+
+        // Zero nameplate and invalid completed words must not return suggestions.
+        assert!(suggest_code_words("0-ro", 8).suggestions.is_empty());
+        assert!(
+            suggest_code_words("7-notaword-ro", 8)
+                .suggestions
+                .is_empty()
+        );
+        assert!(suggest_code_words("7-2048-ro", 8).suggestions.is_empty());
 
         // Trailing separator or no active word returns empty suggestions.
         assert!(suggest_code_words("7-", 8).suggestions.is_empty());
