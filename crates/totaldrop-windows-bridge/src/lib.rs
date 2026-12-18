@@ -41,8 +41,8 @@ pub use activation::{
     validate_windows_paths,
 };
 pub use ipc_router::{
-    IpcFrameDecoder, MAX_IPC_FRAME_BYTES, RouterDecision, WinUiBridgeMessage, WinUiWindowRouter,
-    WindowsActivityState, decode_ndjson_stream, encode_ndjson_batch,
+    IpcFrameDecoder, MAX_IPC_FRAME_BYTES, MAX_OUTBOX_MESSAGES, RouterDecision, WinUiBridgeMessage,
+    WinUiWindowRouter, WindowsActivityState, decode_ndjson_stream, encode_ndjson_batch,
 };
 pub use l10n::{
     ExplorerVerbEntry, RegionalPercent, SUPPORTED_LANGUAGES, SanitizedPeerText, WinUiFlowDirection,
@@ -807,14 +807,10 @@ mod tests {
             Err(ActivationError::UnsupportedSchemaVersion(99))
         );
 
-        let tampered_code = br#"{"version":1,"initiator_pid":null,"payload":{"kind":"protocol_uri","code":{"nameplate":7,"word_count":2,"display_english":"7-harbor-rocket","canonical":"7-0-0","ltr_isolated":"7-harbor-rocket","protocol_uri":"totaldrop://r/7-harbor-rocket","web_uri":"https://totaldrop.app/r#7-harbor-rocket"}}}"#;
-        assert!(matches!(
-            ActivationEnvelope::from_json_bytes(tampered_code),
-            Err(ActivationError::InvalidUri(_))
-        ));
-
         let valid = ValidatedCode::from_user_input("7-harbor-rocket")?;
 
+        let mut bad_canonical = valid.clone();
+        bad_canonical.canonical = "7-0-0".to_owned();
         let mut bad_web = valid.clone();
         bad_web.web_uri = "https://evil.example/r#7-harbor-rocket".to_owned();
         let mut bad_proto = valid.clone();
@@ -824,7 +820,7 @@ mod tests {
         let mut bad_count = valid;
         bad_count.word_count = 3;
 
-        for tampered in [bad_web, bad_proto, bad_ltr, bad_count] {
+        for tampered in [bad_canonical, bad_web, bad_proto, bad_ltr, bad_count] {
             let raw = serde_json::json!({
                 "version": 1,
                 "initiator_pid": null,

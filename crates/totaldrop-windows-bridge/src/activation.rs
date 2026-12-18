@@ -1266,6 +1266,14 @@ pub fn plan_explorer_invocation(
 
     let pipe_path = session_named_pipe_path(windows_session_id);
     let cold_start_command_line = format!("{quoted_exe} --ipc-await");
+    if !window_already_open {
+        let cold_start_utf16_len = cold_start_command_line.encode_utf16().count();
+        if cold_start_utf16_len > MAX_COMMAND_LINE_UTF16 {
+            return Err(ActivationError::PathTooLong {
+                utf16_len: cold_start_utf16_len,
+            });
+        }
+    }
     let ipc_frame = envelope.encode_ipc_frame()?;
     Ok(ExplorerLaunchTransport::NamedPipeIpc {
         pipe_path,
@@ -1281,7 +1289,7 @@ pub fn plan_explorer_invocation(
 /// Supports:
 /// - `--explorer-send -- <path1> <path2> …`
 /// - `--screen=<send|clipboard|receive|settings>`
-/// - `totaldrop://r/<code>` or `https://totaldrop.app/r#<code>`
+/// - `totaldrop://r/<code>`, `https://totaldrop.app/r#<code>`, or a single bare code
 /// - bare absolute Windows paths (`C:\…`, `\\server\share\…`, `\\?\C:\…`)
 ///
 /// # Errors
@@ -1337,10 +1345,13 @@ where
         return ActivationEnvelope::explorer_send(raw_items, None).map(Some);
     }
 
-    if let [single] = raw_items.as_slice()
-        && crate::uri::looks_like_activation_uri(single)
-    {
-        return ActivationEnvelope::protocol_uri(single, None).map(Some);
+    if let [single] = raw_items.as_slice() {
+        if crate::uri::looks_like_activation_uri(single) {
+            return ActivationEnvelope::protocol_uri(single, None).map(Some);
+        }
+        if let Ok(env) = ActivationEnvelope::protocol_uri(single, None) {
+            return Ok(Some(env));
+        }
     }
 
     if !raw_items.is_empty() {
@@ -1356,8 +1367,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
 
     #[test]
@@ -1406,18 +1415,34 @@ mod tests {
             "fixture must remain under 4 MiB wire frame ceiling"
         );
 
-        let started = Instant::now();
         let err = ActivationEnvelope::from_json_bytes(body.as_bytes());
-        let elapsed = started.elapsed();
         assert_eq!(
             err,
             Err(ActivationError::TooManyItems {
                 count: MAX_SELECTION_ITEMS.saturating_add(1),
             })
         );
-        assert!(
-            elapsed.as_secs() < 1,
-            "bounded deserializer must abort at item 10,001 well under 1s (took {elapsed:?})"
+
+        // Deterministic early-rejection proof (no wall-clock dependency): place
+        // malformed JSON immediately after the 10,001st item. A streaming
+        // bounded decoder stops at item 10,001 and returns `TooManyItems`
+        // rather than reading the trailing syntax error (`InvalidJson`).
+        let mut early_abort = String::with_capacity(MAX_SELECTION_ITEMS * 8 + 128);
+        early_abort.push_str(
+            r#"{"version":1,"initiator_pid":7,"payload":{"kind":"explorer_send","paths":["#,
+        );
+        for idx in 0..=MAX_SELECTION_ITEMS {
+            if idx > 0 {
+                early_abort.push(',');
+            }
+            early_abort.push_str(r#""C:\\a""#);
+        }
+        early_abort.push_str(", @@@MALFORMED_TRAILING_JSON");
+        assert_eq!(
+            ActivationEnvelope::from_json_bytes(early_abort.as_bytes()),
+            Err(ActivationError::TooManyItems {
+                count: MAX_SELECTION_ITEMS.saturating_add(1),
+            })
         );
 
         // Also verify paths appearing BEFORE `kind` in ShareTarget aborts bounded.
@@ -1445,6 +1470,60 @@ mod tests {
             ActivationEnvelope::from_json_bytes(spoof.as_bytes()),
             Err(ActivationError::InvalidJson(_))
         ));
+    }
+
+    #[test]
+    fn plan_explorer_invocation_checks_cold_start_cmdline_length_only_when_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut long_exe = String::from(r"C:\");
+        while long_exe.encode_utf16().count() + 10 <= MAX_COMMAND_LINE_UTF16 {
+            long_exe.push_str(r"dir\");
+        }
+        long_exe.push_str("td.exe");
+        assert!(
+            long_exe.encode_utf16().count() <= MAX_COMMAND_LINE_UTF16,
+            "exe path itself must be within path limit"
+        );
+        assert!(
+            format!("\"{long_exe}\" --ipc-await").encode_utf16().count() > MAX_COMMAND_LINE_UTF16,
+            "cold-start command line must exceed MAX_COMMAND_LINE_UTF16"
+        );
+
+        let envelope = ActivationEnvelope::open_screen(ScreenTarget::Send, Some(42));
+        // Closed window requires cold-start launch and must reject oversized cmdline.
+        assert!(matches!(
+            plan_explorer_invocation(&long_exe, &envelope, 1, false),
+            Err(ActivationError::PathTooLong { utf16_len }) if utf16_len > MAX_COMMAND_LINE_UTF16
+        ));
+        // Already-open window sends directly over Named Pipe without spawning cold-start cmdline.
+        assert!(matches!(
+            plan_explorer_invocation(&long_exe, &envelope, 1, true)?,
+            ExplorerLaunchTransport::NamedPipeIpc { .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parse_launch_args_routes_single_bare_code_outside_explorer_mode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bare = parse_launch_args(["7-harbor-rocket"])?
+            .ok_or("expected ProtocolUri envelope for bare code")?;
+        assert!(matches!(
+            bare.payload,
+            ActivationPayload::ProtocolUri { ref code } if code.display_english == "7-harbor-rocket"
+        ));
+
+        // Explicit --explorer-send stays path-only and rejects a bare code.
+        assert_eq!(
+            parse_launch_args(["--explorer-send", "--", "7-harbor-rocket"]),
+            Err(ActivationError::NotAbsoluteWindowsPath)
+        );
+        // Malformed scheme-prefixed URI still reports InvalidUri.
+        assert!(matches!(
+            parse_launch_args(["totaldrop://r/not-a-valid-code"]),
+            Err(ActivationError::InvalidUri(_))
+        ));
+        Ok(())
     }
 
     #[test]

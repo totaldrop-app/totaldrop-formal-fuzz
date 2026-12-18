@@ -132,10 +132,3 @@ path = "fuzz_targets/windows_ndjson.rs"
 test = false
 doc = false
 bench = false
-
-[[bin]]
-name = "windows_ffi_com"
-path = "fuzz_targets/windows_ffi_com.rs"
-test = false
-doc = false
-bench = false

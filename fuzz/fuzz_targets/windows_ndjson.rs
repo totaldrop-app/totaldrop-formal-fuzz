@@ -9,11 +9,12 @@
 
 use libfuzzer_sys::fuzz_target;
 use totaldrop_core::relay::check_url;
+use totaldrop_l10n::{Arg, is_hidden, reveal_controls};
 use totaldrop_windows_bridge::{
     ActivationError, BridgeNetworkConfig, LocalizedTransferError, RegionalPercent, RouterDecision,
     ScreenTarget, TransferViewEvent, ValidatedCode, WinUiBridgeMessage, WinUiFlowDirection,
     WindowsLocalizer, WindowsSelectionPath, decode_ndjson_stream, encode_ndjson_batch,
-    sanitize_peer_text,
+    explorer_send_verb, sanitize_peer_text,
 };
 
 const SYNTHESIS_LIMIT: usize = 8_192;
@@ -79,7 +80,32 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(decode_ndjson_stream(&with_crlf), Ok(batch));
     }
 
-    // 5. `totaldrop_core::relay::check_url` & `BridgeNetworkConfig::is_valid_rendezvous_url`
+    // 5. Real `WindowsLocalizer::format_message` & `explorer_send_verb` checks
+    //    using embedded catalog keys (`sendDoneBody`, `sendShareText`).
+    let tags: Vec<&str> = s.split([',', ';']).take(8).collect();
+    let verb = explorer_send_verb(&tags);
+    assert!(!verb.title.trim().is_empty());
+    let localizer = WindowsLocalizer::new(&tags, tags.first().copied());
+    let count = u64::from(data.first().copied().unwrap_or(0));
+    let done_body = localizer
+        .format_message("sendDoneBody", &[("count", Arg::Count(count))])
+        .expect("embedded catalog key `sendDoneBody` must resolve");
+    assert!(
+        !done_body.chars().any(is_hidden),
+        "sendDoneBody output must not contain hidden/Bidi controls: {done_body:?}"
+    );
+    let safe_code = reveal_controls(s.get(..floor_char_boundary(s, 128)).unwrap_or(""));
+    let share_text = localizer
+        .format_message("sendShareText", &[("code", Arg::Text(&safe_code))])
+        .expect("embedded catalog key `sendShareText` must resolve");
+    assert!(
+        !share_text
+            .chars()
+            .any(|c| c != '\u{2068}' && c != '\u{2069}' && is_hidden(c)),
+        "sendShareText output must not contain disallowed hidden/Bidi controls: {share_text:?}"
+    );
+
+    // 6. `totaldrop_core::relay::check_url` & `BridgeNetworkConfig::is_valid_rendezvous_url`
     //    security policy invariants.
     check_url_invariants(s);
 });
@@ -299,6 +325,9 @@ fn check_url_invariants(s: &str) {
         }
     }
 
+    // `crates/totaldrop-core/src/rendezvous.rs:51` intentionally restricts
+    // unencrypted `ws://` strictly to literal `localhost`, `127.0.0.1`,
+    // `[::1]` / `::1` (not arbitrary `127.0.0.0/8` addresses like `127.0.0.2`).
     for rejected in [
         "wss://",
         "ws://",

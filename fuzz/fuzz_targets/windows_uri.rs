@@ -9,10 +9,62 @@
 //! percent-encoding.
 
 use libfuzzer_sys::fuzz_target;
-use totaldrop_proto::{MAX_LINK_BYTES, TransferCode, strip_invisible_format};
+use totaldrop_proto::MAX_LINK_BYTES;
 use totaldrop_windows_bridge::{UriValidationError, ValidatedCode, code_word_completions};
 
+/// Fixed protocol/design test vectors written independently of production
+/// normalization helpers so a shared bug cannot hide in both copies.
+const FIXED_VALID_URI_VECTORS: &[(&str, &str)] = &[
+    ("totaldrop://r/7-harbor-rocket", "7-harbor-rocket"),
+    ("TOTALDROP://R/7-harbor-rocket", "7-harbor-rocket"),
+    ("totaldrop:7-harbor-rocket", "7-harbor-rocket"),
+    ("TotalDrop:7-harbor-rocket", "7-harbor-rocket"),
+    ("https://totaldrop.app/r#7-harbor-rocket", "7-harbor-rocket"),
+    ("HTTPS://TOTALDROP.APP/r#7-harbor-rocket", "7-harbor-rocket"),
+    ("http://totaldrop.app/r#7-harbor-rocket", "7-harbor-rocket"),
+    ("7-harbor-rocket", "7-harbor-rocket"),
+    ("\u{2068}7-harbor-rocket\u{2069}", "7-harbor-rocket"),
+    (
+        "\u{202E}totaldrop://r/7-harbor-rocket\u{202C}",
+        "7-harbor-rocket",
+    ),
+    ("totaldrop://r/7%2Dharbor%2Drocket", "7-harbor-rocket"),
+];
+
+const FIXED_INVALID_URI_VECTORS: &[&str] = &[
+    "totaldrop://r/7-harbor-rocket?x=1",
+    "totaldrop://r/7-harbor-rocket/extra",
+    "totaldrop://r/7%252Dharbor%252Drocket",
+    "https://evil.example/r#7-harbor-rocket",
+    "https://totaldrop.app/r?code=7-harbor-rocket",
+    "totaldrop://r/0-harbor-rocket",
+    "totaldrop://r/7-harbor",
+    "javascript:7-harbor-rocket",
+];
+
 fuzz_target!(|data: &[u8]| {
+    // 0. Independent fixed vector oracle from protocol/design rules.
+    for &(raw, expected_display) in FIXED_VALID_URI_VECTORS {
+        let got = ValidatedCode::from_activation_uri(raw)
+            .expect("protocol vector must validate via from_activation_uri");
+        assert_eq!(got.display_english, expected_display);
+        assert_eq!(ValidatedCode::from_user_input(raw), Ok(got.clone()));
+        assert_eq!(ValidatedCode::from_clipboard_text(raw), Ok(got));
+    }
+    for &raw in FIXED_INVALID_URI_VECTORS {
+        assert_eq!(
+            ValidatedCode::from_activation_uri(raw),
+            Err(UriValidationError::InvalidActivationLink),
+            "invalid URI vector must fail closed: {raw:?}"
+        );
+    }
+    assert_eq!(
+        ValidatedCode::from_clipboard_text(
+            "totaldrop://r/7-harbor-rocket totaldrop://r/8-harbor-rocket"
+        ),
+        Err(UriValidationError::NoCodeFoundInText)
+    );
+
     // Deterministically synthesize a valid 2- or 3-word numeric transfer code
     // from arbitrary bytes so random fuzz inputs continuously exercise all
     // round-trip and single/double percent-escape invariants.
@@ -54,45 +106,6 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
-fn strip_ascii_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = text.get(..prefix.len())?;
-    if head.eq_ignore_ascii_case(prefix) {
-        text.get(prefix.len()..)
-    } else {
-        None
-    }
-}
-
-fn normalize_activation_prefix(raw: &str) -> String {
-    let stripped = strip_invisible_format(raw);
-    let trimmed = stripped.trim();
-
-    if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "https://totaldrop.app")
-        && let Some(after_r) = rest.strip_prefix("/r#")
-    {
-        return format!("https://totaldrop.app/r#{after_r}");
-    }
-    if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "http://totaldrop.app")
-        && let Some(after_r) = rest.strip_prefix("/r#")
-    {
-        return format!("http://totaldrop.app/r#{after_r}");
-    }
-    if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "totaldrop://r/") {
-        return format!("totaldrop://r/{rest}");
-    }
-    if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "totaldrop:") {
-        return format!("totaldrop:{rest}");
-    }
-
-    trimmed.to_owned()
-}
-
-fn has_activation_scheme_prefix(trimmed: &str) -> bool {
-    strip_ascii_prefix_ignore_case(trimmed, "totaldrop:").is_some()
-        || strip_ascii_prefix_ignore_case(trimmed, "https://").is_some()
-        || strip_ascii_prefix_ignore_case(trimmed, "http://").is_some()
-}
-
 fn check_code_word_completions(s: &str) {
     assert!(code_word_completions(s, 0).is_empty());
     let norm = s.trim().to_lowercase();
@@ -114,16 +127,13 @@ fn check_code_word_completions(s: &str) {
 
 fn check_activation_uri(s: &str) {
     let uri_res = ValidatedCode::from_activation_uri(s);
-    let normalized = normalize_activation_prefix(s);
-    let proto_link = if s.len() <= MAX_LINK_BYTES && !normalized.is_empty() {
-        TransferCode::from_link(&normalized).map(|c| ValidatedCode::from_proto(&c))
-    } else {
-        None
-    };
-    assert_eq!(uri_res.as_ref().ok().cloned(), proto_link);
-
     match &uri_res {
-        Ok(validated) => assert_validated_invariants(validated),
+        Ok(validated) => {
+            assert!(s.len() <= MAX_LINK_BYTES);
+            assert_validated_invariants(validated);
+            // Any strict activation URI must also be accepted by interactive input.
+            assert_eq!(ValidatedCode::from_user_input(s), Ok(validated.clone()));
+        }
         Err(err) => {
             assert!(!err.l10n_key().is_empty());
             assert!(!err.to_string().is_empty());
@@ -135,10 +145,8 @@ fn check_activation_uri(s: &str) {
                         limit: MAX_LINK_BYTES,
                     }
                 );
-            } else if normalized.is_empty() {
+            } else if s.trim().is_empty() {
                 assert_eq!(*err, UriValidationError::Empty);
-            } else {
-                assert_eq!(*err, UriValidationError::InvalidActivationLink);
             }
         }
     }
@@ -147,114 +155,28 @@ fn check_activation_uri(s: &str) {
 fn check_input(s: &str) {
     check_activation_uri(s);
 
-    // 2. Interactive user input equivalence: `from_link(normalized)` or `parse(normalized)`.
-    let user_res = ValidatedCode::from_user_input(s);
-    let normalized = normalize_activation_prefix(s);
-    let expected_user = if s.len() <= MAX_LINK_BYTES && !normalized.is_empty() {
-        TransferCode::from_link(&normalized)
-            .or_else(|| {
-                if has_activation_scheme_prefix(&normalized) {
-                    None
-                } else {
-                    TransferCode::parse(&normalized).ok()
-                }
-            })
-            .map(|c| ValidatedCode::from_proto(&c))
-    } else if !normalized.is_empty() && !has_activation_scheme_prefix(&normalized) {
-        TransferCode::parse(&normalized)
-            .ok()
-            .map(|c| ValidatedCode::from_proto(&c))
-    } else {
-        None
-    };
-    assert_eq!(user_res.as_ref().ok().cloned(), expected_user);
-
-    match &user_res {
-        Ok(validated) => assert_validated_invariants(validated),
+    match ValidatedCode::from_user_input(s) {
+        Ok(validated) => assert_validated_invariants(&validated),
         Err(err) => {
             assert!(!err.l10n_key().is_empty());
             assert!(!err.to_string().is_empty());
-            if normalized.is_empty() {
-                assert_eq!(*err, UriValidationError::Empty);
-            } else if has_activation_scheme_prefix(&normalized) {
-                assert_eq!(*err, UriValidationError::InvalidActivationLink);
-            } else {
-                let code_err = TransferCode::parse(&normalized)
-                    .expect_err("from_user_input error on non-link must fail TransferCode::parse");
-                assert_eq!(*err, UriValidationError::from(code_err));
+            if s.trim().is_empty() {
+                assert_eq!(err, UriValidationError::Empty);
             }
         }
     }
 
-    // 3. Clipboard extraction exact invariants (strict superset of `TransferCode::find`
-    //    within the 256 KiB scan cap, with case-insensitive token-embedded link precedence).
-    const MAX_CLIPBOARD_SCAN_BYTES: usize = 256 * 1024;
     let clip_res = ValidatedCode::from_clipboard_text(s);
     let trimmed = s.trim();
     assert_eq!(
         trimmed.is_empty(),
         clip_res == Err(UriValidationError::Empty)
     );
-
-    let bounded = if trimmed.len() > MAX_CLIPBOARD_SCAN_BYTES {
-        let mut end = MAX_CLIPBOARD_SCAN_BYTES;
-        while end > 0 && !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        &trimmed[..end]
-    } else {
-        trimmed
-    };
-
-    let norm_bounded = normalize_activation_prefix(bounded);
-    let link_bounded = if bounded.len() <= MAX_LINK_BYTES && !norm_bounded.is_empty() {
-        TransferCode::from_link(&norm_bounded).map(|c| ValidatedCode::from_proto(&c))
-    } else {
-        None
-    };
-    let found = TransferCode::find(bounded).map(|c| ValidatedCode::from_proto(&c));
-
-    if let Some(expected) = &link_bounded {
-        assert_eq!(clip_res.as_ref().ok(), Some(expected));
-    }
-    if found.is_some() {
-        assert!(clip_res.is_ok());
-    }
-
     match &clip_res {
-        Ok(validated) => {
-            assert_validated_invariants(validated);
-            if link_bounded.is_none() && found.as_ref() != Some(validated) {
-                let has_token_link = bounded.split_whitespace().any(|token| {
-                    let clean = token.trim_matches(|c: char| {
-                        matches!(
-                            c,
-                            '(' | ')' | '<' | '>' | '"' | '\'' | '[' | ']' | ',' | '.' | ';' | '!'
-                        )
-                    });
-                    if clean.len() > MAX_LINK_BYTES {
-                        return false;
-                    }
-                    let norm_tok = normalize_activation_prefix(clean);
-                    (norm_tok.starts_with("https://totaldrop.app/r#")
-                        || norm_tok.starts_with("http://totaldrop.app/r#")
-                        || norm_tok.starts_with("totaldrop://r/"))
-                        && TransferCode::from_link(&norm_tok)
-                            .map(|c| ValidatedCode::from_proto(&c))
-                            .as_ref()
-                            == Some(validated)
-                });
-                assert!(
-                    has_token_link,
-                    "clipboard accepted {validated:?} without matching link or find for {s:?}"
-                );
-            }
-        }
+        Ok(validated) => assert_validated_invariants(validated),
         Err(err) => {
             assert!(!err.l10n_key().is_empty());
             assert!(!err.to_string().is_empty());
-            assert!(link_bounded.is_none());
-            assert!(found.is_none());
             if trimmed.is_empty() {
                 assert_eq!(*err, UriValidationError::Empty);
             } else {

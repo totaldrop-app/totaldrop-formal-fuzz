@@ -521,13 +521,16 @@ impl WindowsLocalizer {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let numeric_locale = region_tag
-            .and_then(totaldrop_l10n::locale::parse)
-            .or_else(|| {
-                raw_tags
-                    .first()
-                    .and_then(|first| totaldrop_l10n::locale::parse(first))
-            });
+        let parsed_explicit_region = region_tag
+            .map(|r| r.trim().replace('_', "-"))
+            .filter(|r| !r.is_empty() && !r.chars().any(totaldrop_l10n::is_hidden))
+            .and_then(|tag| totaldrop_l10n::locale::parse(&tag).map(|loc| (tag, loc)));
+        let parsed_preferred_region = raw_tags
+            .iter()
+            .filter(|r| !r.chars().any(totaldrop_l10n::is_hidden))
+            .find_map(|tag| totaldrop_l10n::locale::parse(tag).map(|loc| (tag.clone(), loc)));
+        let resolved = parsed_explicit_region.or(parsed_preferred_region);
+        let numeric_locale = resolved.as_ref().map(|(_, loc)| loc.clone());
 
         // Preserve pseudo-locales `en-XA` and `ar-XB` when requested first.
         let locales: Vec<Locale> = if let Some(first) = raw_tags.first()
@@ -542,20 +545,16 @@ impl WindowsLocalizer {
         };
 
         let strings = Strings::new(Domain::App, &locales, numeric_locale.as_ref());
-        let resolved_region = region_tag
-            .map(|r| r.trim().replace('_', "-"))
-            .filter(|r| !r.is_empty() && !r.chars().any(totaldrop_l10n::is_hidden))
-            .or_else(|| {
-                raw_tags
-                    .first()
-                    .filter(|r| !r.chars().any(totaldrop_l10n::is_hidden))
-                    .cloned()
-            })
-            .unwrap_or_else(|| strings.tag().to_owned());
-
-        let percent_numeric = totaldrop_l10n::locale::parse(&resolved_region)
-            .or_else(|| totaldrop_l10n::locale::parse("en-US"))
-            .unwrap_or(Locale::UNKNOWN);
+        let (resolved_region, percent_numeric) = match resolved {
+            Some((tag, loc)) => (tag, loc),
+            None => {
+                let fallback_tag = strings.tag().to_owned();
+                let fallback_loc = totaldrop_l10n::locale::parse(&fallback_tag)
+                    .or_else(|| totaldrop_l10n::locale::parse("en-US"))
+                    .unwrap_or(Locale::UNKNOWN);
+                (fallback_tag, fallback_loc)
+            }
+        };
         let pattern_locale = regional_percent_pattern_locale(&percent_numeric);
         let regional_percent_strings =
             Strings::new(Domain::App, &[pattern_locale], Some(&percent_numeric));

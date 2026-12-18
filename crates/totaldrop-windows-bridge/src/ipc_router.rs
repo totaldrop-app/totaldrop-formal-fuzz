@@ -516,11 +516,32 @@ impl WinUiWindowRouter {
             return;
         }
         if self.outbox.len() >= MAX_OUTBOX_MESSAGES {
+            let incoming_is_mark = matches!(msg, WinUiBridgeMessage::MarkAnimationState { .. });
             let excess = self
                 .outbox
                 .len()
                 .saturating_sub(MAX_OUTBOX_MESSAGES.saturating_sub(1));
-            self.outbox.drain(..excess);
+            let mut evicted_mark = None;
+            for dropped in self.outbox.drain(..excess) {
+                if !incoming_is_mark
+                    && matches!(dropped, WinUiBridgeMessage::MarkAnimationState { .. })
+                {
+                    evicted_mark = Some(dropped);
+                }
+            }
+            if let Some(mark) = evicted_mark
+                && !self
+                    .outbox
+                    .iter()
+                    .any(|m| matches!(m, WinUiBridgeMessage::MarkAnimationState { .. }))
+            {
+                if self.outbox.len().saturating_add(1) >= MAX_OUTBOX_MESSAGES
+                    && !self.outbox.is_empty()
+                {
+                    self.outbox.remove(0);
+                }
+                self.outbox.insert(0, mark);
+            }
         }
         self.outbox.push(msg);
     }

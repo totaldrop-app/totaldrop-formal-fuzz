@@ -268,6 +268,24 @@ impl ValidatedCode {
             while end > 0 && !trimmed.is_char_boundary(end) {
                 end = end.saturating_sub(1);
             }
+            // Discard a trailing token split by the scan cap unless the next
+            // character after the cut is whitespace or a non-code delimiter,
+            // preventing a cut 3-word code (`7-harbor-rocket|-able`) from
+            // resolving to a shorter 2-word code.
+            let next_is_delimiter = trimmed
+                .get(end..)
+                .and_then(|rest| rest.chars().next())
+                .is_none_or(|c| c.is_whitespace() || (!c.is_alphanumeric() && c != '-'));
+            if !next_is_delimiter {
+                while end > 0 {
+                    let prev = trimmed.get(..end).and_then(|head| head.chars().next_back());
+                    match prev {
+                        Some(c) if c.is_whitespace() || (!c.is_alphanumeric() && c != '-') => break,
+                        Some(c) => end = end.saturating_sub(c.len_utf8()),
+                        None => break,
+                    }
+                }
+            }
             trimmed.get(..end).unwrap_or("")
         } else {
             trimmed
@@ -280,8 +298,24 @@ impl ValidatedCode {
                 return Ok(Self::from_proto(&code));
             }
         }
-        // Scan whitespace-delimited tokens for a standalone TotalDrop link inside
-        // a longer message before falling back to `TransferCode::find`.
+        if let Ok(code) = TransferCode::parse(bounded) {
+            return Ok(Self::from_proto(&code));
+        }
+
+        let mut unique: Option<TransferCode> = None;
+        let mut record = |candidate: TransferCode| -> Result<(), UriValidationError> {
+            if let Some(existing) = &unique {
+                if existing.canonical() != candidate.canonical() {
+                    return Err(UriValidationError::NoCodeFoundInText);
+                }
+            } else {
+                unique = Some(candidate);
+            }
+            Ok(())
+        };
+
+        // Scan whitespace-delimited tokens for standalone TotalDrop links and
+        // reject ambiguous clipboards carrying two distinct canonical codes.
         for token in bounded.split_whitespace() {
             let clean = token.trim_matches(|c: char| {
                 matches!(
@@ -295,13 +329,80 @@ impl ValidatedCode {
             let normalized = normalize_activation_prefix(clean);
             if (normalized.starts_with("https://totaldrop.app/r#")
                 || normalized.starts_with("http://totaldrop.app/r#")
-                || normalized.starts_with("totaldrop://r/"))
+                || normalized.starts_with("totaldrop://r/")
+                || normalized.starts_with("totaldrop:"))
                 && let Some(code) = TransferCode::from_link(&normalized)
             {
-                return Ok(Self::from_proto(&code));
+                record(code)?;
             }
         }
-        let code = TransferCode::find(bounded).ok_or(UriValidationError::NoCodeFoundInText)?;
+
+        // Scan FSI..PDI isolated spans (matching `TransferCode::find`).
+        let mut rest = bounded;
+        while let Some((_, after)) = rest.split_once('\u{2068}') {
+            let Some((inside, next)) = after.split_once('\u{2069}') else {
+                break;
+            };
+            if inside.chars().any(|c| c.is_ascii_alphabetic())
+                && let Ok(code) = TransferCode::parse(inside)
+            {
+                record(code)?;
+            }
+            rest = next;
+        }
+
+        // Scan standalone hyphenated codes across the entire bounded slice so
+        // two distinct codes anywhere in the message fail closed as ambiguous.
+        let stripped = totaldrop_proto::strip_invisible_format(bounded);
+        let chars: Vec<char> = stripped
+            .chars()
+            .map(|c| match c {
+                '\u{0660}'..='\u{0669}' => {
+                    let offset = u8::try_from((c as u32).saturating_sub(0x0660)).unwrap_or(0);
+                    char::from(b'0'.saturating_add(offset))
+                }
+                '\u{06F0}'..='\u{06F9}' => {
+                    let offset = u8::try_from((c as u32).saturating_sub(0x06F0)).unwrap_or(0);
+                    char::from(b'0'.saturating_add(offset))
+                }
+                other => other,
+            })
+            .collect();
+        let glued = |at: Option<usize>| {
+            at.and_then(|i| chars.get(i))
+                .is_some_and(|c| c.is_alphanumeric() || *c == '-')
+        };
+        let run_end = |from: usize, pred: fn(&char) -> bool| {
+            chars
+                .get(from..)
+                .and_then(|tail| tail.iter().position(|c| !pred(c)))
+                .map_or(chars.len(), |n| from.saturating_add(n))
+        };
+        for (start, c) in chars.iter().enumerate() {
+            if !c.is_ascii_digit() || glued(start.checked_sub(1)) {
+                continue;
+            }
+            let mut end = run_end(start, char::is_ascii_digit);
+            let mut words = 0usize;
+            while chars.get(end) == Some(&'-') {
+                let word = end.saturating_add(1);
+                let word_end = run_end(word, char::is_ascii_alphabetic);
+                if word_end == word {
+                    break;
+                }
+                words = words.saturating_add(1);
+                end = word_end;
+            }
+            if !(2..=3).contains(&words) || glued(Some(end)) {
+                continue;
+            }
+            let candidate: String = chars.get(start..end).unwrap_or_default().iter().collect();
+            if let Ok(code) = TransferCode::parse(&candidate) {
+                record(code)?;
+            }
+        }
+
+        let code = unique.ok_or(UriValidationError::NoCodeFoundInText)?;
         Ok(Self::from_proto(&code))
     }
 

@@ -329,16 +329,10 @@ fn sanitize_peer_text_truncates_on_clean_token_boundaries_without_splitting_esca
     let sanitized = sanitize_peer_text(&hostile);
     assert!(sanitized.has_hidden_controls);
     assert!(sanitized.shortened);
-    assert!(
-        !sanitized.display_text.ends_with("<U+")
-            && !sanitized.display_text.ends_with("<U+2")
-            && !sanitized.display_text.ends_with("<U+20")
-            && !sanitized.display_text.ends_with("<U+202")
-            && !sanitized.display_text.ends_with("<U+202E"),
-        "preview must never slice mid-escape token: {:?}",
-        sanitized
-            .display_text
-            .get(sanitized.display_text.len().saturating_sub(16)..)
+    assert_eq!(
+        sanitized.display_text,
+        "a".repeat(16_381),
+        "preview must stop cleanly before an escape token crossing the 16,384-char cap"
     );
 }
 
@@ -361,6 +355,129 @@ fn clipboard_code_extraction_reports_no_code_found_in_text() {
         UriValidationError::NoCodeFoundInText.l10n_key(),
         "errorInvalidCode"
     );
+}
+
+#[test]
+fn clipboard_rejects_split_code_at_scan_cap_and_distinct_codes_but_allows_duplicates()
+-> Result<(), Box<dyn std::error::Error>> {
+    // 1. Place a 3-word code right across the 256 KiB scan limit so cutting at
+    //    256 KiB splits `7-harbor-rocket-able` right after `7-harbor-rocket`.
+    let code_prefix = "7-harbor-rocket";
+    let pad_len = (256 * 1024usize).saturating_sub(code_prefix.len());
+    let mut split_clip = " ".repeat(pad_len.saturating_sub(4));
+    split_clip.insert_str(0, "msg ");
+    split_clip.push_str("7-harbor-rocket-able");
+    assert_eq!(
+        ValidatedCode::from_clipboard_text(&split_clip),
+        Err(UriValidationError::NoCodeFoundInText),
+        "code split across 256 KiB boundary must not resolve to a shorter 2-word code"
+    );
+
+    // 2. Two distinct links or bare codes must fail closed as ambiguous.
+    assert_eq!(
+        ValidatedCode::from_clipboard_text(
+            "first totaldrop://r/7-harbor-rocket second totaldrop://r/8-harbor-rocket"
+        ),
+        Err(UriValidationError::NoCodeFoundInText)
+    );
+    assert_eq!(
+        ValidatedCode::from_clipboard_text("codes: 7-harbor-rocket and 8-harbor-rocket"),
+        Err(UriValidationError::NoCodeFoundInText)
+    );
+    assert_eq!(
+        ValidatedCode::from_clipboard_text(
+            "https://totaldrop.app/r#7-harbor-rocket 8-harbor-rocket"
+        ),
+        Err(UriValidationError::NoCodeFoundInText)
+    );
+
+    // 3. Duplicate copies of the SAME canonical code (even different spellings) remain valid.
+    let dup = ValidatedCode::from_clipboard_text(
+        "Link: https://totaldrop.app/r#7-harbor-rocket (code: 7-harbor-rocket)",
+    )?;
+    assert_eq!(dup.display_english, "7-harbor-rocket");
+    Ok(())
+}
+
+#[test]
+fn localizer_resolves_region_once_when_explicit_region_is_unparseable() {
+    let loc = totaldrop_windows_bridge::WindowsLocalizer::new(["de-DE"], Some("und"));
+    assert_eq!(loc.region_tag(), "de-DE");
+    assert_eq!(loc.ui_bundle("0.2.0-beta.5").region_tag, "de-DE");
+    // German percentage formatting uses a space before `%` (`50 %`), matching `de-DE`.
+    let pct = loc.format_percent(50, 100);
+    assert_eq!(pct.whole, 50);
+    assert!(
+        pct.formatted.contains("50") && pct.formatted.contains('%'),
+        "unexpected formatted percent: {:?}",
+        pct.formatted
+    );
+    let de_ref = totaldrop_windows_bridge::WindowsLocalizer::new(["de-DE"], Some("de-DE"));
+    assert_eq!(pct.formatted, de_ref.format_percent(50, 100).formatted);
+}
+
+#[test]
+fn router_preserves_latest_mark_animation_state_across_outbox_eviction()
+-> Result<(), Box<dyn std::error::Error>> {
+    use totaldrop_windows_bridge::{
+        ActivationEnvelope, MAX_OUTBOX_MESSAGES, ScreenTarget, WinUiBridgeMessage,
+        WinUiWindowRouter, WindowsLocalizer, decode_ndjson_stream,
+    };
+
+    let mut router = WinUiWindowRouter::new(
+        1,
+        WindowsLocalizer::new(["en-US"], Some("en-US")),
+        "0.2.0-beta.5",
+        true,
+    );
+    let _ = router.drain_ndjson()?;
+
+    // Update reduced-motion to false, then flood non-mark events past MAX_OUTBOX_MESSAGES.
+    let expected_mark = router.set_animations_enabled(false);
+    for idx in 0..(MAX_OUTBOX_MESSAGES.saturating_add(64)) {
+        let screen = if idx % 2 == 0 {
+            ScreenTarget::Send
+        } else {
+            ScreenTarget::Receive
+        };
+        let _ = router.route_envelope(ActivationEnvelope::open_screen(screen, None));
+    }
+    assert!(router.pending_message_count() <= MAX_OUTBOX_MESSAGES);
+    let drained = decode_ndjson_stream(&router.drain_ndjson()?)?;
+    assert!(drained.len() <= MAX_OUTBOX_MESSAGES);
+    assert!(
+        drained.contains(&expected_mark),
+        "eviction must preserve the latest MarkAnimationState for NDJSON consumers"
+    );
+    assert!(
+        drained
+            .iter()
+            .filter(|m| matches!(m, WinUiBridgeMessage::MarkAnimationState { .. }))
+            .count()
+            == 1
+    );
+    Ok(())
+}
+
+#[test]
+fn ipc_decoder_rejects_max_u32_header_without_retaining_buffer() {
+    use totaldrop_windows_bridge::{ActivationError, IpcFrameDecoder};
+
+    let mut decoder = IpcFrameDecoder::new();
+    let header = u32::MAX.to_le_bytes();
+    for byte in &header[..3] {
+        assert_eq!(decoder.push_bytes(std::slice::from_ref(byte)), Ok(vec![]));
+        assert_eq!(decoder.payload_capacity(), 0);
+    }
+    assert_eq!(
+        decoder.push_bytes(&header[3..4]),
+        Err(ActivationError::EnvelopeTooLarge {
+            byte_len: usize::try_from(u32::MAX).unwrap_or(usize::MAX),
+        })
+    );
+    assert_eq!(decoder.payload_capacity(), 0);
+    assert!(!decoder.has_partial_frame());
+    assert_eq!(decoder.buffered_bytes(), 0);
 }
 
 #[test]
