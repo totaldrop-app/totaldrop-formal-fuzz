@@ -267,10 +267,24 @@ fn mtime(meta: &std::fs::Metadata) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-fn hash_file(path: &Path) -> Result<[u8; 32]> {
+fn hash_file(path: &Path, stop: Option<&crate::Stop>) -> Result<[u8; 32]> {
+    use std::io::Read as _;
+
     let mut hasher = blake3::Hasher::new();
-    let file = std::fs::File::open(path)?;
-    hasher.update_reader(file)?;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if stop.is_some_and(crate::Stop::is_stopped) {
+            return Err(Error::Stopped);
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
+    }
     Ok(*hasher.finalize().as_bytes())
 }
 
@@ -279,7 +293,11 @@ fn walk(
     prefix: &[String],
     out: &mut Vec<SourceEntry>,
     skipped: &mut usize,
+    stop: Option<&crate::Stop>,
 ) -> Result<()> {
+    if stop.is_some_and(crate::Stop::is_stopped) {
+        return Err(Error::Stopped);
+    }
     let meta = std::fs::symlink_metadata(path)?;
     let mut segs = prefix.to_vec();
     segs.push(utf8_name(path)?);
@@ -299,7 +317,7 @@ fn walk(
                 path: segs,
                 kind: EntryKind::File,
                 size: meta.len(),
-                hash: Some(hash_file(path)?),
+                hash: Some(hash_file(path, stop)?),
                 mtime: mtime(&meta),
             },
             source: Some(Source::Path(path.to_path_buf())),
@@ -320,7 +338,7 @@ fn walk(
             .collect::<std::io::Result<_>>()?;
         children.sort();
         for child in children {
-            walk(&child, &segs, out, skipped)?;
+            walk(&child, &segs, out, skipped, stop)?;
         }
     } else {
         // Symbolic links, sockets, devices: never sent, never followed.
@@ -332,9 +350,21 @@ fn walk(
 /// Scan and hash what will be sent. Symbolic links and special files are
 /// skipped; the count is returned so the person can be told.
 pub fn scan(paths: &[PathBuf]) -> Result<(Vec<SourceEntry>, usize)> {
+    scan_with_stop(paths, None)
+}
+
+/// Like [`scan`], checking `stop` between files and bounded hash reads so
+/// cancelled preparations stop disk and CPU work promptly.
+pub fn scan_with_stop(
+    paths: &[PathBuf],
+    stop: Option<&crate::Stop>,
+) -> Result<(Vec<SourceEntry>, usize)> {
     let mut out = Vec::new();
     let mut skipped = 0usize;
     for p in paths {
+        if stop.is_some_and(crate::Stop::is_stopped) {
+            return Err(Error::Stopped);
+        }
         let meta = std::fs::symlink_metadata(p)?;
         if meta.file_type().is_symlink() {
             return Err(Error::InvalidOffer(format!(
@@ -342,7 +372,10 @@ pub fn scan(paths: &[PathBuf]) -> Result<(Vec<SourceEntry>, usize)> {
                 p.display()
             )));
         }
-        walk(p, &[], &mut out, &mut skipped)?;
+        walk(p, &[], &mut out, &mut skipped, stop)?;
+    }
+    if stop.is_some_and(crate::Stop::is_stopped) {
+        return Err(Error::Stopped);
     }
     // Check our own manifest by the same rules the receiver will apply.
     check_entries(out.iter().map(|s| &s.entry))?;

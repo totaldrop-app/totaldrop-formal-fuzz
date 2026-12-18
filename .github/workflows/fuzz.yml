@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Scheduled and on-demand nightly cargo-fuzz runs against committed seed corpora.
+# PR CI (.github/workflows/ci.yml) runs on pinned stable Rust (compile + clippy
+# -D warnings for all fuzz binaries) so floating nightly regressions never block
+# required PR merges.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - path
+          - code
+          - wire
+          - relay
+          - message
+          - portmap
+          - macos_uri
+          - macos_finder
+          - macos_config_dest
+          - macos_handoff
+          - macos_notification_policy
+          - apple_mobile_universal_link
+          - apple_mobile_share_manifest
+          - apple_mobile_checkpoint
+          - apple_mobile_sanitization
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fuzz ${{ matrix.target }} for 10 minutes
+        working-directory: fuzz
+        run: |
+          mkdir -p "corpus/${{ matrix.target }}"
+          if [ -d "seeds/${{ matrix.target }}" ]; then
+            cp -a "seeds/${{ matrix.target }}/." "corpus/${{ matrix.target }}/"
+          fi
+          cargo fuzz run ${{ matrix.target }} -- -max_total_time=600

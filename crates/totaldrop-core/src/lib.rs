@@ -438,6 +438,27 @@ impl PreparedSend {
         Self::ready(opts, entries, skipped, false).await
     }
 
+    /// Like [`PreparedSend::new`], observing `stop` during file scanning and
+    /// hashing so background expiration stops disk and CPU work promptly.
+    pub async fn new_with_stop(
+        opts: &SendOptions,
+        paths: Vec<PathBuf>,
+        stop: &Stop,
+    ) -> Result<Self> {
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        let scan_stop = stop.clone();
+        let (entries, skipped) =
+            tokio::task::spawn_blocking(move || transfer::scan_with_stop(&paths, Some(&scan_stop)))
+                .await
+                .map_err(|_| Error::Protocol("scan task failed"))??;
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        Self::ready(opts, entries, skipped, false).await
+    }
+
     /// Like [`PreparedSend::new`], for a text (#313): the receiver shows it
     /// instead of saving it. A receiver that does not know texts saves it
     /// as a file called `name`, which should end in `.txt`. At most
@@ -488,6 +509,16 @@ impl PreparedSend {
             self.entries.len(),
             self.entries.iter().map(|e| e.entry.size).sum(),
         )
+    }
+
+    /// Leave the claimed mailbox without waiting for a receiver.
+    ///
+    /// Bounded by the rendezvous close timeout so cancellation cleanup cannot
+    /// stall indefinitely.
+    pub async fn close(self) {
+        self.mailbox
+            .close(totaldrop_proto::wire::Mood::Lonely)
+            .await;
     }
 
     /// Wait for the receiver and send.
