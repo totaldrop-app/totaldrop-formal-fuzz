@@ -50,4 +50,9 @@ jobs:
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Fuzz ${{ matrix.target }} for 10 minutes
         working-directory: fuzz
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=600
+        run: |
+          mkdir -p "corpus/${{ matrix.target }}"
+          if [ -d "seeds/${{ matrix.target }}" ]; then
+            cp -a "seeds/${{ matrix.target }}/." "corpus/${{ matrix.target }}/"
+          fi
+          cargo fuzz run ${{ matrix.target }} -- -max_total_time=600
