@@ -547,6 +547,9 @@ pub async fn connect_windows_receive(
     }
     let validated = ValidatedCode::from_user_input(code_or_uri).map_err(map_uri_error_to_core)?;
     let opts = config.to_receive_options();
+    if cancel.is_cancelled() {
+        return Err(CoreError::Stopped);
+    }
     IncomingOffer::connect_with(&opts, &validated.display_english, cancel.as_core_stop()).await
 }
 

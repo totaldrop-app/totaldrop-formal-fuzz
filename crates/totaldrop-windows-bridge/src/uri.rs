@@ -268,19 +268,42 @@ impl ValidatedCode {
             while end > 0 && !trimmed.is_char_boundary(end) {
                 end = end.saturating_sub(1);
             }
-            // Discard a trailing token split by the scan cap unless the next
-            // character after the cut is whitespace or a non-code delimiter,
-            // preventing a cut 3-word code (`7-harbor-rocket|-able`) from
-            // resolving to a shorter 2-word code.
-            let next_is_delimiter = trimmed
-                .get(end..)
-                .and_then(|rest| rest.chars().next())
-                .is_none_or(|c| c.is_whitespace() || (!c.is_alphanumeric() && c != '-'));
+            // Discard a trailing token split by the scan cap unless bounded
+            // lookahead past stripped format characters establishes whitespace
+            // or a non-code delimiter, preventing a cut 3-word code such as
+            // `7-harbor-rocket\u{200B}-able` from resolving to a shorter 2-word code.
+            const MAX_BOUNDARY_LOOKAHEAD_CHARS: usize = 64;
+            let after_cut = trimmed.get(end..).unwrap_or("");
+            let mut next_is_delimiter = None;
+            let mut lookahead_count = 0usize;
+            for c in after_cut.chars().take(MAX_BOUNDARY_LOOKAHEAD_CHARS) {
+                lookahead_count = lookahead_count.saturating_add(1);
+                if is_stripped_format_char(c) {
+                    continue;
+                }
+                next_is_delimiter = Some(c.is_whitespace() || (!c.is_alphanumeric() && c != '-'));
+                break;
+            }
+            let next_is_delimiter = match next_is_delimiter {
+                Some(is_delim) => is_delim,
+                None => {
+                    lookahead_count < MAX_BOUNDARY_LOOKAHEAD_CHARS
+                        || after_cut
+                            .chars()
+                            .nth(MAX_BOUNDARY_LOOKAHEAD_CHARS)
+                            .is_none()
+                }
+            };
             if !next_is_delimiter {
                 while end > 0 {
                     let prev = trimmed.get(..end).and_then(|head| head.chars().next_back());
                     match prev {
-                        Some(c) if c.is_whitespace() || (!c.is_alphanumeric() && c != '-') => break,
+                        Some(c)
+                            if !is_stripped_format_char(c)
+                                && (c.is_whitespace() || (!c.is_alphanumeric() && c != '-')) =>
+                        {
+                            break;
+                        }
                         Some(c) => end = end.saturating_sub(c.len_utf8()),
                         None => break,
                     }
@@ -314,9 +337,23 @@ impl ValidatedCode {
             Ok(())
         };
 
-        // Scan whitespace-delimited tokens for standalone TotalDrop links and
-        // reject ambiguous clipboards carrying two distinct canonical codes.
-        for token in bounded.split_whitespace() {
+        // Scan whitespace-delimited tokens for standalone TotalDrop links,
+        // rejecting ambiguous clipboards carrying two distinct canonical codes
+        // and tracking accepted link spans so percent-encoded links are not
+        // re-scanned as conflicting bare codes.
+        let mut accepted_link_spans: Vec<(usize, usize)> = Vec::new();
+        let mut scan_idx = 0usize;
+        while scan_idx < bounded.len() {
+            let tail = bounded.get(scan_idx..).unwrap_or("");
+            let Some(ws_skip) = tail.find(|c: char| !c.is_whitespace()) else {
+                break;
+            };
+            let tok_start = scan_idx.saturating_add(ws_skip);
+            let tok_tail = bounded.get(tok_start..).unwrap_or("");
+            let tok_len = tok_tail.find(char::is_whitespace).unwrap_or(tok_tail.len());
+            let tok_end = tok_start.saturating_add(tok_len);
+            scan_idx = tok_end;
+            let token = bounded.get(tok_start..tok_end).unwrap_or("");
             let clean = token.trim_matches(|c: char| {
                 matches!(
                     c,
@@ -334,6 +371,7 @@ impl ValidatedCode {
                 && let Some(code) = TransferCode::from_link(&normalized)
             {
                 record(code)?;
+                accepted_link_spans.push((tok_start, tok_end));
             }
         }
 
@@ -351,9 +389,26 @@ impl ValidatedCode {
             rest = next;
         }
 
-        // Scan standalone hyphenated codes across the entire bounded slice so
-        // two distinct codes anywhere in the message fail closed as ambiguous.
-        let stripped = totaldrop_proto::strip_invisible_format(bounded);
+        // Scan standalone hyphenated codes across the remaining non-link text
+        // so two distinct codes anywhere in the message fail closed as ambiguous.
+        let bare_input: std::borrow::Cow<'_, str> = if accepted_link_spans.is_empty() {
+            std::borrow::Cow::Borrowed(bounded)
+        } else {
+            let mut filtered = String::with_capacity(bounded.len());
+            let mut cursor = 0usize;
+            for (span_start, span_end) in accepted_link_spans {
+                if let Some(chunk) = bounded.get(cursor..span_start) {
+                    filtered.push_str(chunk);
+                }
+                filtered.push(' ');
+                cursor = span_end;
+            }
+            if let Some(rest_tail) = bounded.get(cursor..) {
+                filtered.push_str(rest_tail);
+            }
+            std::borrow::Cow::Owned(filtered)
+        };
+        let stripped = totaldrop_proto::strip_invisible_format(&bare_input);
         let chars: Vec<char> = stripped
             .chars()
             .map(|c| match c {
@@ -482,6 +537,11 @@ fn normalize_activation_prefix(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+fn is_stripped_format_char(c: char) -> bool {
+    let mut buf = [0u8; 4];
+    totaldrop_proto::strip_invisible_format(c.encode_utf8(&mut buf)).is_empty()
+}
+
 fn strip_ascii_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     if head.eq_ignore_ascii_case(prefix) {
@@ -553,6 +613,62 @@ mod tests {
         );
         assert_eq!(
             clip.as_ref().map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+    }
+
+    #[test]
+    fn clipboard_accepts_percent_encoded_link_without_false_bare_conflict() {
+        let single = ValidatedCode::from_clipboard_text("Code: totaldrop://r/%37-harbor-rocket");
+        assert_eq!(
+            single.as_ref().map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+
+        // A genuinely separate second code still fails closed as ambiguous.
+        let ambiguous = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/%37-harbor-rocket or 9-harbor-rocket",
+        );
+        assert_eq!(ambiguous, Err(UriValidationError::NoCodeFoundInText));
+    }
+
+    #[test]
+    fn clipboard_boundary_treats_stripped_format_chars_as_transparent() {
+        const CAP: usize = 256 * 1024;
+        let prefix_code = "7-harbor-rocket";
+        let pad_len = CAP.saturating_sub(prefix_code.len());
+
+        // Split right before U+200B followed by `-able`: must discard truncated 2-word candidate.
+        let mut cut_format = " ".repeat(pad_len.saturating_sub(1));
+        cut_format.insert(0, 'x');
+        cut_format.push_str(prefix_code);
+        cut_format.push_str("\u{200B}-able");
+        assert_eq!(
+            ValidatedCode::from_clipboard_text(&cut_format),
+            Err(UriValidationError::NoCodeFoundInText)
+        );
+
+        // Unbounded run of stripped format chars past cap fails closed.
+        let mut long_format = " ".repeat(pad_len.saturating_sub(1));
+        long_format.insert(0, 'x');
+        long_format.push_str(prefix_code);
+        for _ in 0..80 {
+            long_format.push('\u{200B}');
+        }
+        long_format.push_str(" tail");
+        assert_eq!(
+            ValidatedCode::from_clipboard_text(&long_format),
+            Err(UriValidationError::NoCodeFoundInText)
+        );
+
+        // Complete code followed by whitespace at the cap remains accepted.
+        let mut complete = " ".repeat(pad_len.saturating_sub(1));
+        complete.insert(0, 'x');
+        complete.push_str(prefix_code);
+        complete.push_str(" trailing text");
+        let parsed = ValidatedCode::from_clipboard_text(&complete);
+        assert_eq!(
+            parsed.as_ref().map(|c| c.display_english.as_str()),
             Ok("7-harbor-rocket")
         );
     }

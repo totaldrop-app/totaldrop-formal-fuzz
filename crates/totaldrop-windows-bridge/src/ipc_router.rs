@@ -517,30 +517,74 @@ impl WinUiWindowRouter {
         }
         if self.outbox.len() >= MAX_OUTBOX_MESSAGES {
             let incoming_is_mark = matches!(msg, WinUiBridgeMessage::MarkAnimationState { .. });
+            let incoming_is_bundle = matches!(msg, WinUiBridgeMessage::UiBundleReady { .. });
             let excess = self
                 .outbox
                 .len()
                 .saturating_sub(MAX_OUTBOX_MESSAGES.saturating_sub(1));
             let mut evicted_mark = None;
+            let mut evicted_bundle = None;
+            let mut bundle_before_mark = true;
             for dropped in self.outbox.drain(..excess) {
                 if !incoming_is_mark
                     && matches!(dropped, WinUiBridgeMessage::MarkAnimationState { .. })
                 {
                     evicted_mark = Some(dropped);
+                    bundle_before_mark = evicted_bundle.is_some();
+                } else if !incoming_is_bundle
+                    && matches!(dropped, WinUiBridgeMessage::UiBundleReady { .. })
+                {
+                    evicted_bundle = Some(dropped);
+                    bundle_before_mark = evicted_mark.is_none();
                 }
             }
-            if let Some(mark) = evicted_mark
-                && !self
+            let keep_bundle = evicted_bundle.filter(|_| {
+                !self
+                    .outbox
+                    .iter()
+                    .any(|m| matches!(m, WinUiBridgeMessage::UiBundleReady { .. }))
+            });
+            let keep_mark = evicted_mark.filter(|_| {
+                !self
                     .outbox
                     .iter()
                     .any(|m| matches!(m, WinUiBridgeMessage::MarkAnimationState { .. }))
-            {
-                if self.outbox.len().saturating_add(1) >= MAX_OUTBOX_MESSAGES
+            });
+            let mut to_restore = Vec::with_capacity(2);
+            if bundle_before_mark {
+                if let Some(bundle) = keep_bundle {
+                    to_restore.push(bundle);
+                }
+                if let Some(mark) = keep_mark {
+                    to_restore.push(mark);
+                }
+            } else {
+                if let Some(mark) = keep_mark {
+                    to_restore.push(mark);
+                }
+                if let Some(bundle) = keep_bundle {
+                    to_restore.push(bundle);
+                }
+            }
+            let max_before_push = MAX_OUTBOX_MESSAGES.saturating_sub(1);
+            for preserved in to_restore.into_iter().rev() {
+                while self.outbox.len().saturating_add(1) > max_before_push
                     && !self.outbox.is_empty()
                 {
-                    self.outbox.remove(0);
+                    let victim = self
+                        .outbox
+                        .iter()
+                        .position(|m| {
+                            !matches!(
+                                m,
+                                WinUiBridgeMessage::UiBundleReady { .. }
+                                    | WinUiBridgeMessage::MarkAnimationState { .. }
+                            )
+                        })
+                        .unwrap_or(0);
+                    self.outbox.remove(victim);
                 }
-                self.outbox.insert(0, mark);
+                self.outbox.insert(0, preserved);
             }
         }
         self.outbox.push(msg);
@@ -873,6 +917,37 @@ mod tests {
         let _ = router.drain_ndjson()?;
         assert_eq!(router.pending_message_count(), 0);
         assert!(router.outbox.capacity() <= MAX_RETAINED_OUTBOX_CAP);
+        Ok(())
+    }
+
+    #[test]
+    fn router_outbox_preserves_locale_bundle_and_mark_snapshot_on_eviction()
+    -> Result<(), ActivationError> {
+        let loc = WindowsLocalizer::new(["en-US"], Some("en-US"));
+        let mut router = WinUiWindowRouter::new(1, loc, "0.1.0-beta.1", true);
+        let _ = router.drain_ndjson()?;
+
+        let _ = router.set_animations_enabled(false);
+        let _ = router.update_locale(WindowsLocalizer::new(["tr-TR"], Some("tr-TR")));
+        for _ in 0..MAX_OUTBOX_MESSAGES {
+            let envelope = ActivationEnvelope::open_screen(ScreenTarget::Send, None);
+            let _ = router.route_envelope(envelope);
+        }
+
+        assert_eq!(router.pending_message_count(), MAX_OUTBOX_MESSAGES);
+        let drained = router.drain_messages();
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::MarkAnimationState { .. })),
+            "expected MarkAnimationState to survive outbox eviction"
+        );
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::UiBundleReady { .. })),
+            "expected UiBundleReady to survive outbox eviction"
+        );
         Ok(())
     }
 }
