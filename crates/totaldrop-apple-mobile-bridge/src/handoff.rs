@@ -252,9 +252,14 @@ fn parse_skip_reason_slug(slug: &str) -> Result<ShareExtensionSkipReason, Handof
     }
 }
 
+fn has_literal_dot_segment(raw: &str) -> bool {
+    raw.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
+}
+
 pub(crate) fn validate_app_group_root(app_group_root: &Path) -> Result<(), HandoffError> {
     if !app_group_root.is_absolute()
         || app_group_root.as_os_str().is_empty()
+        || app_group_root.to_str().is_none_or(has_literal_dot_segment)
         || app_group_root
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
@@ -270,6 +275,11 @@ pub(crate) fn validate_confined_staged_path(
 ) -> Result<PathBuf, HandoffError> {
     if raw_path.is_empty() || raw_path.contains('\0') {
         return Err(HandoffError::UnsafeStagedPath {
+            path: raw_path.to_owned(),
+        });
+    }
+    if has_literal_dot_segment(raw_path) {
+        return Err(HandoffError::PathTraversal {
             path: raw_path.to_owned(),
         });
     }
@@ -662,6 +672,9 @@ pub fn parse_background_checkpoint_json(
         .ok()
         .filter(|p| *p <= 100)
         .ok_or(HandoffError::InvalidFieldType { field: "percent" })?;
+    if total_bytes > 0 && done_bytes > total_bytes {
+        return Err(HandoffError::InvalidFieldType { field: "doneBytes" });
+    }
     let normalized_done = crate::normalize_progress_bytes(done_bytes, total_bytes);
     let expected_percent = crate::compute_percent(normalized_done, total_bytes);
     if percent != expected_percent {
@@ -883,9 +896,11 @@ impl BackgroundTaskGuard {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.expired_by_system = true;
+            // Cancel before releasing the lock so no reader can observe
+            // `is_expired_by_system() == true` while `is_cancelled() == false`.
+            self.token.cancel();
             *guard
         };
-        self.token.cancel();
         let checkpoint = BackgroundTransferCheckpoint::capture(
             self.direction,
             snapshot.done_bytes,
@@ -1189,16 +1204,34 @@ mod tests {
             Err(HandoffError::InvalidFieldType { field: "percent" })
         );
 
-        // `doneBytes > totalBytes` normalizes to 10/10 (100%), so percent 25 must be rejected.
-        let inconsistent_percent = json!({
+        // `doneBytes > totalBytes` on a persisted checkpoint must be rejected rather than clamped.
+        let over_total_done = json!({
             "taskIdentifier": BG_TRANSFER_TASK_ID,
             "direction": "receiving",
             "doneBytes": 20,
             "totalBytes": 10,
-            "percent": 25,
+            "percent": 100,
             "notificationTitle": "Receiving",
             "notificationSubtitle": "Keep app nearby",
             "progressSummary": "10 B / 10 B",
+            "expiredBySystem": false,
+        })
+        .to_string();
+        assert_eq!(
+            parse_background_checkpoint_json(&over_total_done),
+            Err(HandoffError::InvalidFieldType { field: "doneBytes" })
+        );
+
+        // `5 / 10` bytes corresponds to 50%, so an inconsistent percent 25 must be rejected.
+        let inconsistent_percent = json!({
+            "taskIdentifier": BG_TRANSFER_TASK_ID,
+            "direction": "receiving",
+            "doneBytes": 5,
+            "totalBytes": 10,
+            "percent": 25,
+            "notificationTitle": "Receiving",
+            "notificationSubtitle": "Keep app nearby",
+            "progressSummary": "5 B / 10 B",
             "expiredBySystem": false,
         })
         .to_string();
@@ -1286,5 +1319,101 @@ mod tests {
             matches!(send_err, CoreError::Stopped),
             "expected CoreError::Stopped, got {send_err:?}"
         );
+    }
+
+    #[test]
+    fn literal_dot_segments_in_paths_and_roots_are_rejected() {
+        let root = Path::new("/var/mobile/Containers/Shared/AppGroup/SharedInbox");
+        assert!(matches!(
+            validate_app_group_root(Path::new(
+                "/var/mobile/Containers/Shared/AppGroup/./SharedInbox"
+            )),
+            Err(HandoffError::InvalidAppGroupRoot)
+        ));
+        assert!(matches!(
+            validate_confined_staged_path(
+                "/var/mobile/Containers/Shared/AppGroup/SharedInbox/report.pdf/.",
+                root
+            ),
+            Err(HandoffError::PathTraversal { .. })
+        ));
+        assert!(matches!(
+            validate_confined_staged_path(
+                "/var/mobile/Containers/Shared/AppGroup/SharedInbox/./report.pdf",
+                root
+            ),
+            Err(HandoffError::PathTraversal { .. })
+        ));
+        assert_eq!(
+            validate_confined_staged_path(
+                "/var/mobile/Containers/Shared/AppGroup/SharedInbox/report.pdf",
+                root
+            )
+            .unwrap(),
+            PathBuf::from("/var/mobile/Containers/Shared/AppGroup/SharedInbox/report.pdf")
+        );
+    }
+
+    #[test]
+    fn over_total_persisted_checkpoint_is_rejected_while_exact_total_round_trips() {
+        let l10n = en_l10n();
+        let exact = BackgroundTransferCheckpoint::capture(
+            BackgroundDirection::Sending,
+            10,
+            10,
+            false,
+            &l10n,
+        );
+        assert_eq!(
+            parse_background_checkpoint_json(&exact.to_json()),
+            Ok(exact)
+        );
+
+        let over_total = format!(
+            r#"{{"version":1,"taskIdentifier":"{}","direction":"sending","doneBytes":20,"totalBytes":10,"percent":100,"notificationTitle":"Sending","notificationSubtitle":"Almost done","progressSummary":"20 B / 10 B","expiredBySystem":false}}"#,
+            crate::BG_TRANSFER_TASK_ID
+        );
+        assert_eq!(
+            parse_background_checkpoint_json(&over_total),
+            Err(HandoffError::InvalidFieldType { field: "doneBytes" })
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_mobile_receive_preserves_specific_code_errors_and_generic_link_error() {
+        let cfg = MobileTransferConfig::default();
+        let token = MobileStopToken::new();
+
+        let err = connect_mobile_receive(&cfg, "7-harbor", &token)
+            .await
+            .expect_err("short code must fail with WrongWordCount");
+        assert!(
+            matches!(
+                err,
+                CoreError::Code(totaldrop_proto::CodeError::WrongWordCount)
+            ),
+            "expected WrongWordCount, got {err:?}"
+        );
+
+        let link_err =
+            connect_mobile_receive(&cfg, "https://evil.example/r#7-harbor-rocket", &token)
+                .await
+                .expect_err("malformed link must fail with generic invalid-link error");
+        assert!(
+            matches!(link_err, CoreError::InvalidOffer(_)),
+            "expected generic InvalidOffer for malformed link, got {link_err:?}"
+        );
+    }
+
+    #[test]
+    fn scan_with_stop_aborts_immediately_when_stop_is_already_triggered() {
+        let stop = totaldrop_core::Stop::new();
+        stop.stop();
+        let err = totaldrop_core::transfer::scan_with_stop(
+            &[PathBuf::from("/nonexistent/large.bin")],
+            Some(&stop),
+        )
+        .expect_err("stopped scan must return Stopped before touching disk");
+        assert!(matches!(err, CoreError::Stopped));
     }
 }

@@ -1199,7 +1199,7 @@ pub fn localize_mobile_error(
     (l10n.text(key), cause, l10n.sanitize_name(&err.to_string()))
 }
 
-/// Prepares an iOS/tvOS file send via [`totaldrop_core::PreparedSend::new`].
+/// Prepares an iOS/tvOS file send via [`totaldrop_core::PreparedSend::new_with_stop`].
 ///
 /// # Errors
 ///
@@ -1216,7 +1216,7 @@ pub async fn prepare_mobile_send(
     let opts = config.send_options();
     let prepared = tokio::select! {
         biased;
-        res = PreparedSend::new(&opts, staged_files) => res?,
+        res = PreparedSend::new_with_stop(&opts, staged_files, token.as_core_stop()) => res?,
         () = token.as_core_stop().stopped() => return Err(CoreError::Stopped),
     };
     if token.is_cancelled() {
@@ -1224,6 +1224,28 @@ pub async fn prepare_mobile_send(
         return Err(CoreError::Stopped);
     }
     Ok(prepared)
+}
+
+fn parse_mobile_code_or_link(code_or_link: &str) -> totaldrop_core::Result<TransferCode> {
+    if let Some(code) = TransferCode::from_link(code_or_link) {
+        return Ok(code);
+    }
+    let stripped = totaldrop_proto::strip_invisible_format(code_or_link);
+    let trimmed = stripped.trim();
+    let looks_like_link = trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..10)
+            .is_some_and(|p| p.eq_ignore_ascii_case("totaldrop:"));
+    if looks_like_link {
+        Err(CoreError::InvalidOffer("invalid transfer link".into()))
+    } else {
+        TransferCode::parse(trimmed).map_err(CoreError::Code)
+    }
 }
 
 /// Connects to a sender's mailbox on iOS, iPadOS, or tvOS via [`totaldrop_core::IncomingOffer::connect_with`].
@@ -1239,8 +1261,7 @@ pub async fn connect_mobile_receive(
     if token.is_cancelled() {
         return Err(CoreError::Stopped);
     }
-    let code = TransferCode::from_link(code_or_link)
-        .ok_or(CoreError::Code(totaldrop_proto::CodeError::BadNameplate))?;
+    let code = parse_mobile_code_or_link(code_or_link)?;
     IncomingOffer::connect_with(
         &config.receive_options(),
         &code.to_english(),

@@ -40,6 +40,10 @@ jobs:
           - windows_cmdline
           - windows_uri
           - windows_ndjson
+          - apple_mobile_universal_link
+          - apple_mobile_share_manifest
+          - apple_mobile_checkpoint
+          - apple_mobile_sanitization
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
