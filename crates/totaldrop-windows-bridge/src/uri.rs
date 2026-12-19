@@ -281,7 +281,8 @@ impl ValidatedCode {
                 if is_stripped_format_char(c) {
                     continue;
                 }
-                next_is_delimiter = Some(c.is_whitespace() || (!c.is_alphanumeric() && c != '-'));
+                next_is_delimiter =
+                    Some(c.is_whitespace() || (!c.is_alphanumeric() && c != '-' && c != '%'));
                 break;
             }
             let next_is_delimiter = match next_is_delimiter {
@@ -300,7 +301,8 @@ impl ValidatedCode {
                     match prev {
                         Some(c)
                             if !is_stripped_format_char(c)
-                                && (c.is_whitespace() || (!c.is_alphanumeric() && c != '-')) =>
+                                && (c.is_whitespace()
+                                    || matches!(c, '(' | '[' | '<' | '"' | '\'' | ',' | ';')) =>
                         {
                             break;
                         }
@@ -375,22 +377,9 @@ impl ValidatedCode {
             }
         }
 
-        // Scan FSI..PDI isolated spans (matching `TransferCode::find`).
-        let mut rest = bounded;
-        while let Some((_, after)) = rest.split_once('\u{2068}') {
-            let Some((inside, next)) = after.split_once('\u{2069}') else {
-                break;
-            };
-            if inside.chars().any(|c| c.is_ascii_alphabetic())
-                && let Ok(code) = TransferCode::parse(inside)
-            {
-                record(code)?;
-            }
-            rest = next;
-        }
-
-        // Scan standalone hyphenated codes across the remaining non-link text
-        // so two distinct codes anywhere in the message fail closed as ambiguous.
+        // Exclude accepted link spans before scanning FSI..PDI isolated spans
+        // and bare hyphenated codes so percent-encoded links containing isolate
+        // marks are never double-counted as conflicting second codes.
         let bare_input: std::borrow::Cow<'_, str> = if accepted_link_spans.is_empty() {
             std::borrow::Cow::Borrowed(bounded)
         } else {
@@ -408,6 +397,23 @@ impl ValidatedCode {
             }
             std::borrow::Cow::Owned(filtered)
         };
+
+        // Scan FSI..PDI isolated spans (matching `TransferCode::find`).
+        let mut rest = bare_input.as_ref();
+        while let Some((_, after)) = rest.split_once('\u{2068}') {
+            let Some((inside, next)) = after.split_once('\u{2069}') else {
+                break;
+            };
+            if inside.chars().any(|c| c.is_ascii_alphabetic())
+                && let Ok(code) = TransferCode::parse(inside)
+            {
+                record(code)?;
+            }
+            rest = next;
+        }
+
+        // Scan standalone hyphenated codes across the remaining non-link text
+        // so two distinct codes anywhere in the message fail closed as ambiguous.
         let stripped = totaldrop_proto::strip_invisible_format(&bare_input);
         let chars: Vec<char> = stripped
             .chars()
@@ -671,5 +677,47 @@ mod tests {
             parsed.as_ref().map(|c| c.display_english.as_str()),
             Ok("7-harbor-rocket")
         );
+    }
+
+    #[test]
+    fn clipboard_boundary_treats_percent_escape_as_continuation() {
+        const CAP: usize = 256 * 1024;
+        let prefix_link = "totaldrop://r/7-harbor-rocket";
+        let pad_len = CAP.saturating_sub(prefix_link.len());
+
+        let mut cut_pct = " ".repeat(pad_len.saturating_sub(1));
+        cut_pct.insert(0, 'x');
+        cut_pct.push_str(prefix_link);
+        cut_pct.push_str("%2Dable");
+        assert_eq!(
+            ValidatedCode::from_clipboard_text(&cut_pct),
+            Err(UriValidationError::NoCodeFoundInText)
+        );
+
+        let mut complete_link = " ".repeat(pad_len.saturating_sub(1));
+        complete_link.insert(0, 'x');
+        complete_link.push_str(prefix_link);
+        complete_link.push_str(" ok");
+        let parsed = ValidatedCode::from_clipboard_text(&complete_link);
+        assert_eq!(
+            parsed.as_ref().map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+    }
+
+    #[test]
+    fn clipboard_excludes_accepted_links_from_isolated_spans() {
+        let single = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/%\u{2068}37-harbor-rocket\u{2069}",
+        );
+        assert_eq!(
+            single.as_ref().map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+
+        let ambiguous = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/%\u{2068}37-harbor-rocket\u{2069} \u{2068}8-castle-forest\u{2069}",
+        );
+        assert_eq!(ambiguous, Err(UriValidationError::NoCodeFoundInText));
     }
 }

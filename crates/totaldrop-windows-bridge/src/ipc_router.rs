@@ -518,56 +518,57 @@ impl WinUiWindowRouter {
         if self.outbox.len() >= MAX_OUTBOX_MESSAGES {
             let incoming_is_mark = matches!(msg, WinUiBridgeMessage::MarkAnimationState { .. });
             let incoming_is_bundle = matches!(msg, WinUiBridgeMessage::UiBundleReady { .. });
+            let incoming_is_failed = matches!(msg, WinUiBridgeMessage::TransferFailed(_));
             let excess = self
                 .outbox
                 .len()
                 .saturating_sub(MAX_OUTBOX_MESSAGES.saturating_sub(1));
-            let mut evicted_mark = None;
-            let mut evicted_bundle = None;
-            let mut bundle_before_mark = true;
-            for dropped in self.outbox.drain(..excess) {
+            let mut evicted_mark: Option<(usize, WinUiBridgeMessage)> = None;
+            let mut evicted_bundle: Option<(usize, WinUiBridgeMessage)> = None;
+            let mut evicted_failed: Option<(usize, WinUiBridgeMessage)> = None;
+            for (idx, dropped) in self.outbox.drain(..excess).enumerate() {
                 if !incoming_is_mark
                     && matches!(dropped, WinUiBridgeMessage::MarkAnimationState { .. })
                 {
-                    evicted_mark = Some(dropped);
-                    bundle_before_mark = evicted_bundle.is_some();
+                    evicted_mark = Some((idx, dropped));
                 } else if !incoming_is_bundle
                     && matches!(dropped, WinUiBridgeMessage::UiBundleReady { .. })
                 {
-                    evicted_bundle = Some(dropped);
-                    bundle_before_mark = evicted_mark.is_none();
+                    evicted_bundle = Some((idx, dropped));
+                } else if !incoming_is_failed
+                    && matches!(dropped, WinUiBridgeMessage::TransferFailed(_))
+                {
+                    evicted_failed = Some((idx, dropped));
                 }
             }
-            let keep_bundle = evicted_bundle.filter(|_| {
-                !self
+            let mut to_restore: Vec<(usize, WinUiBridgeMessage)> = Vec::with_capacity(3);
+            if let Some(bundle) = evicted_bundle
+                && !self
                     .outbox
                     .iter()
                     .any(|m| matches!(m, WinUiBridgeMessage::UiBundleReady { .. }))
-            });
-            let keep_mark = evicted_mark.filter(|_| {
-                !self
+            {
+                to_restore.push(bundle);
+            }
+            if let Some(mark) = evicted_mark
+                && !self
                     .outbox
                     .iter()
                     .any(|m| matches!(m, WinUiBridgeMessage::MarkAnimationState { .. }))
-            });
-            let mut to_restore = Vec::with_capacity(2);
-            if bundle_before_mark {
-                if let Some(bundle) = keep_bundle {
-                    to_restore.push(bundle);
-                }
-                if let Some(mark) = keep_mark {
-                    to_restore.push(mark);
-                }
-            } else {
-                if let Some(mark) = keep_mark {
-                    to_restore.push(mark);
-                }
-                if let Some(bundle) = keep_bundle {
-                    to_restore.push(bundle);
-                }
+            {
+                to_restore.push(mark);
             }
+            if let Some(failed) = evicted_failed
+                && !self
+                    .outbox
+                    .iter()
+                    .any(|m| matches!(m, WinUiBridgeMessage::TransferFailed(_)))
+            {
+                to_restore.push(failed);
+            }
+            to_restore.sort_by_key(|(idx, _)| *idx);
             let max_before_push = MAX_OUTBOX_MESSAGES.saturating_sub(1);
-            for preserved in to_restore.into_iter().rev() {
+            for (_, preserved) in to_restore.into_iter().rev() {
                 while self.outbox.len().saturating_add(1) > max_before_push
                     && !self.outbox.is_empty()
                 {
@@ -579,6 +580,7 @@ impl WinUiWindowRouter {
                                 m,
                                 WinUiBridgeMessage::UiBundleReady { .. }
                                     | WinUiBridgeMessage::MarkAnimationState { .. }
+                                    | WinUiBridgeMessage::TransferFailed(_)
                             )
                         })
                         .unwrap_or(0);
@@ -947,6 +949,34 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, WinUiBridgeMessage::UiBundleReady { .. })),
             "expected UiBundleReady to survive outbox eviction"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn router_outbox_preserves_latest_transfer_failed_on_eviction() -> Result<(), ActivationError> {
+        let loc = WindowsLocalizer::new(["en-US"], Some("en-US"));
+        let mut router = WinUiWindowRouter::new(1, loc, "0.1.0-beta.1", true);
+        let _ = router.drain_ndjson()?;
+
+        let _ = router.on_core_error(&CoreError::PeerLeft);
+        for idx in 0..(MAX_OUTBOX_MESSAGES + 64) {
+            let envelope = ActivationEnvelope::open_screen(ScreenTarget::Send, None);
+            let _ = router.route_envelope(envelope);
+            let _ = router.set_animations_enabled(idx % 2 == 0);
+            let _ = router.on_core_event(Event::Progress {
+                done: idx as u64,
+                total: 10_000,
+            });
+        }
+
+        assert_eq!(router.pending_message_count(), MAX_OUTBOX_MESSAGES);
+        let drained = router.drain_messages();
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::TransferFailed(_))),
+            "expected TransferFailed to survive outbox eviction"
         );
         Ok(())
     }
