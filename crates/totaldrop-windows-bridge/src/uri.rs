@@ -296,13 +296,52 @@ impl ValidatedCode {
                 }
             };
             if !next_is_delimiter {
+                let tok_start = trimmed
+                    .get(..end)
+                    .and_then(|head| {
+                        head.rfind(char::is_whitespace).map(|idx| {
+                            let ws_len = head
+                                .get(idx..)
+                                .and_then(|s| s.chars().next())
+                                .map_or(1, char::len_utf8);
+                            idx.saturating_add(ws_len)
+                        })
+                    })
+                    .unwrap_or(0);
+                if let Some(tok_slice) = trimmed.get(tok_start..end) {
+                    let mut clean_bytes: Vec<u8> = Vec::with_capacity(tok_slice.len());
+                    let mut orig_offsets: Vec<usize> = Vec::with_capacity(tok_slice.len());
+                    for (byte_off, ch) in tok_slice.char_indices() {
+                        if is_stripped_format_char(ch) {
+                            continue;
+                        }
+                        let mut buf = [0u8; 4];
+                        let abs_off = tok_start.saturating_add(byte_off);
+                        for b in ch.encode_utf8(&mut buf).bytes() {
+                            clean_bytes.push(b.to_ascii_lowercase());
+                            orig_offsets.push(abs_off);
+                        }
+                    }
+                    let last_uri_start = (0..clean_bytes.len()).rev().find(|&i| {
+                        clean_bytes.get(i..).is_some_and(|tail| {
+                            tail.starts_with(b"totaldrop:")
+                                || tail.starts_with(b"https://")
+                                || tail.starts_with(b"http://")
+                        })
+                    });
+                    if let Some(idx) = last_uri_start
+                        && let Some(&orig_end) = orig_offsets.get(idx)
+                    {
+                        end = orig_end;
+                    }
+                }
                 while end > 0 {
                     let prev = trimmed.get(..end).and_then(|head| head.chars().next_back());
                     match prev {
                         Some(c)
                             if !is_stripped_format_char(c)
                                 && (c.is_whitespace()
-                                    || matches!(c, '(' | '[' | '<' | '"' | '\'' | ',' | ';')) =>
+                                    || (!c.is_alphanumeric() && c != '-' && c != '%')) =>
                         {
                             break;
                         }
@@ -385,7 +424,7 @@ impl ValidatedCode {
         } else {
             let mut filtered = String::with_capacity(bounded.len());
             let mut cursor = 0usize;
-            for (span_start, span_end) in accepted_link_spans {
+            for &(span_start, span_end) in &accepted_link_spans {
                 if let Some(chunk) = bounded.get(cursor..span_start) {
                     filtered.push_str(chunk);
                 }
@@ -398,18 +437,43 @@ impl ValidatedCode {
             std::borrow::Cow::Owned(filtered)
         };
 
-        // Scan FSI..PDI isolated spans (matching `TransferCode::find`).
-        let mut rest = bare_input.as_ref();
-        while let Some((_, after)) = rest.split_once('\u{2068}') {
-            let Some((inside, next)) = after.split_once('\u{2069}') else {
+        // Scan FSI..PDI isolated spans against the original bounded slice so
+        // isolate markers that delimit a separate code after a link are kept,
+        // while spans wholly contained inside accepted links are skipped.
+        let mut search_from = 0usize;
+        while let Some(rel_open) = bounded.get(search_from..).and_then(|s| s.find('\u{2068}')) {
+            let fsi_start = search_from.saturating_add(rel_open);
+            let inside_start = fsi_start.saturating_add('\u{2068}'.len_utf8());
+            let Some(rel_close) = bounded.get(inside_start..).and_then(|s| s.find('\u{2069}'))
+            else {
                 break;
             };
-            if inside.chars().any(|c| c.is_ascii_alphabetic())
+            let inside_end = inside_start.saturating_add(rel_close);
+            let pdi_end = inside_end.saturating_add('\u{2069}'.len_utf8());
+            if accepted_link_spans
+                .iter()
+                .any(|&(s, e)| s <= fsi_start && pdi_end <= e)
+            {
+                search_from = pdi_end;
+                continue;
+            }
+            if let Some(&(_, link_end)) = accepted_link_spans
+                .iter()
+                .find(|&&(s, e)| s <= fsi_start && fsi_start < e)
+                && bounded
+                    .get(link_end..inside_end)
+                    .is_some_and(|tail| tail.contains('\u{2068}'))
+            {
+                search_from = link_end;
+                continue;
+            }
+            search_from = pdi_end;
+            if let Some(inside) = bounded.get(inside_start..inside_end)
+                && inside.chars().any(|c| c.is_ascii_alphabetic())
                 && let Ok(code) = TransferCode::parse(inside)
             {
                 record(code)?;
             }
-            rest = next;
         }
 
         // Scan standalone hyphenated codes across the remaining non-link text
@@ -485,10 +549,11 @@ pub fn code_word_completions(prefix: &str, limit: usize) -> Vec<&'static str> {
     if limit == 0 {
         return Vec::new();
     }
-    let normalized = prefix.trim().to_lowercase();
-    if normalized.is_empty() || normalized.chars().any(|c| !c.is_ascii_lowercase()) {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| !c.is_ascii_alphabetic()) {
         return Vec::new();
     }
+    let normalized = trimmed.to_ascii_lowercase();
     (0..2048u16)
         .filter_map(totaldrop_proto::english_word)
         .filter(|word| word.starts_with(&normalized))
@@ -719,5 +784,49 @@ mod tests {
             "Code: totaldrop://r/%\u{2068}37-harbor-rocket\u{2069} \u{2068}8-castle-forest\u{2069}",
         );
         assert_eq!(ambiguous, Err(UriValidationError::NoCodeFoundInText));
+
+        let trailing_fsi = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/7-harbor-rocket\u{2068} 8 castle forest\u{2069}",
+        );
+        assert_eq!(trailing_fsi, Err(UriValidationError::NoCodeFoundInText));
+
+        let link_then_fsi = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/%\u{2068}37-harbor-rocket \u{2068}8 castle forest\u{2069}",
+        );
+        assert_eq!(link_then_fsi, Err(UriValidationError::NoCodeFoundInText));
+    }
+
+    #[test]
+    fn clipboard_boundary_preserves_complete_punct_delimited_code_and_drops_split_uri() {
+        const CAP: usize = 256 * 1024;
+        let first = "7-harbor-rocket ";
+        let tail = "8-harbor-rocket!junk";
+        let pad_len = CAP.saturating_sub(first.len()).saturating_sub(tail.len());
+        let mut two_codes = String::with_capacity(CAP + 8);
+        two_codes.push_str(first);
+        two_codes.push_str(&" ".repeat(pad_len));
+        two_codes.push_str(tail);
+        two_codes.push_str("more");
+        assert_eq!(
+            ValidatedCode::from_clipboard_text(&two_codes),
+            Err(UriValidationError::NoCodeFoundInText)
+        );
+
+        let split_uri = "totaldrop://r/7-harbor-rocket%2";
+        let mut cut_uri = String::with_capacity(CAP + 8);
+        cut_uri.push('x');
+        cut_uri.push_str(&" ".repeat(CAP.saturating_sub(split_uri.len()).saturating_sub(1)));
+        cut_uri.push_str(split_uri);
+        cut_uri.push_str("Dable");
+        assert_eq!(
+            ValidatedCode::from_clipboard_text(&cut_uri),
+            Err(UriValidationError::NoCodeFoundInText)
+        );
+    }
+
+    #[test]
+    fn code_word_completions_rejects_kelvin_sign_before_lowercasing() {
+        assert!(code_word_completions("\u{212A}", 4).is_empty());
+        assert!(!code_word_completions("K", 4).is_empty());
     }
 }

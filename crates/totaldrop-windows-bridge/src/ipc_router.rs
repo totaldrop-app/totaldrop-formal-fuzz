@@ -568,6 +568,29 @@ impl WinUiWindowRouter {
             }
             to_restore.sort_by_key(|(idx, _)| *idx);
             let max_before_push = MAX_OUTBOX_MESSAGES.saturating_sub(1);
+            let is_protected = |m: &WinUiBridgeMessage| {
+                matches!(
+                    m,
+                    WinUiBridgeMessage::UiBundleReady { .. }
+                        | WinUiBridgeMessage::MarkAnimationState { .. }
+                        | WinUiBridgeMessage::TransferFailed(_)
+                )
+            };
+            let same_protected_kind = |a: &WinUiBridgeMessage, b: &WinUiBridgeMessage| {
+                matches!(
+                    (a, b),
+                    (
+                        WinUiBridgeMessage::UiBundleReady { .. },
+                        WinUiBridgeMessage::UiBundleReady { .. }
+                    ) | (
+                        WinUiBridgeMessage::MarkAnimationState { .. },
+                        WinUiBridgeMessage::MarkAnimationState { .. }
+                    ) | (
+                        WinUiBridgeMessage::TransferFailed(_),
+                        WinUiBridgeMessage::TransferFailed(_)
+                    )
+                )
+            };
             for (_, preserved) in to_restore.into_iter().rev() {
                 while self.outbox.len().saturating_add(1) > max_before_push
                     && !self.outbox.is_empty()
@@ -575,13 +598,16 @@ impl WinUiWindowRouter {
                     let victim = self
                         .outbox
                         .iter()
-                        .position(|m| {
-                            !matches!(
-                                m,
-                                WinUiBridgeMessage::UiBundleReady { .. }
-                                    | WinUiBridgeMessage::MarkAnimationState { .. }
-                                    | WinUiBridgeMessage::TransferFailed(_)
-                            )
+                        .position(|m| !is_protected(m))
+                        .or_else(|| {
+                            self.outbox.iter().enumerate().position(|(idx, m)| {
+                                same_protected_kind(m, &msg)
+                                    || self.outbox.get(idx.saturating_add(1)..).is_some_and(
+                                        |tail| {
+                                            tail.iter().any(|later| same_protected_kind(m, later))
+                                        },
+                                    )
+                            })
                         })
                         .unwrap_or(0);
                     self.outbox.remove(victim);
@@ -977,6 +1003,43 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, WinUiBridgeMessage::TransferFailed(_))),
             "expected TransferFailed to survive outbox eviction"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn router_outbox_retains_latest_snapshots_without_transient_victim()
+    -> Result<(), ActivationError> {
+        let loc = WindowsLocalizer::new(["en-US"], Some("en-US"));
+        let mut router = WinUiWindowRouter::new(1, loc, "0.1.0-beta.1", true);
+        let _ = router.drain_ndjson()?;
+
+        let _ = router.on_core_error(&CoreError::PeerLeft);
+        let _ = router.update_locale(WindowsLocalizer::new(["tr-TR"], Some("tr-TR")));
+        for idx in 0..254 {
+            let _ = router.set_animations_enabled(idx % 2 == 0);
+        }
+        let _ = router.route_envelope(ActivationEnvelope::open_screen(ScreenTarget::Send, None));
+
+        assert_eq!(router.pending_message_count(), MAX_OUTBOX_MESSAGES);
+        let drained = router.drain_messages();
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::TransferFailed(_))),
+            "expected TransferFailed to survive protected-only eviction"
+        );
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::UiBundleReady { .. })),
+            "expected updated UiBundleReady to survive protected-only eviction"
+        );
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, WinUiBridgeMessage::MarkAnimationState { .. })),
+            "expected MarkAnimationState to survive protected-only eviction"
         );
         Ok(())
     }
