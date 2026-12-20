@@ -296,6 +296,29 @@ impl ValidatedCode {
                 }
             };
             if !next_is_delimiter {
+                let is_link_delim = |c: char| {
+                    matches!(
+                        c,
+                        '(' | ')' | '<' | '>' | '"' | '\'' | '[' | ']' | ',' | '.' | ';' | '!'
+                    )
+                };
+                let trim_incomplete = |mut pos: usize| {
+                    while pos > 0 {
+                        let prev = trimmed.get(..pos).and_then(|head| head.chars().next_back());
+                        match prev {
+                            Some(c)
+                                if !is_stripped_format_char(c)
+                                    && (c.is_whitespace()
+                                        || (!c.is_alphanumeric() && c != '-' && c != '%')) =>
+                            {
+                                break;
+                            }
+                            Some(c) => pos = pos.saturating_sub(c.len_utf8()),
+                            None => break,
+                        }
+                    }
+                    pos
+                };
                 let tok_start = trimmed
                     .get(..end)
                     .and_then(|head| {
@@ -308,7 +331,10 @@ impl ValidatedCode {
                         })
                     })
                     .unwrap_or(0);
-                if let Some(tok_slice) = trimmed.get(tok_start..end) {
+                let orig_end = end;
+                let trimmed_end = trim_incomplete(orig_end);
+                let mut uri_rollback: Option<usize> = None;
+                if let Some(tok_slice) = trimmed.get(tok_start..orig_end) {
                     let mut clean_bytes: Vec<u8> = Vec::with_capacity(tok_slice.len());
                     let mut orig_offsets: Vec<usize> = Vec::with_capacity(tok_slice.len());
                     for (byte_off, ch) in tok_slice.char_indices() {
@@ -330,25 +356,34 @@ impl ValidatedCode {
                         })
                     });
                     if let Some(idx) = last_uri_start
-                        && let Some(&orig_end) = orig_offsets.get(idx)
+                        && let Some(&orig_uri_start) = orig_offsets.get(idx)
+                        && orig_uri_start < trimmed_end
                     {
-                        end = orig_end;
-                    }
-                }
-                while end > 0 {
-                    let prev = trimmed.get(..end).and_then(|head| head.chars().next_back());
-                    match prev {
-                        Some(c)
-                            if !is_stripped_format_char(c)
-                                && (c.is_whitespace()
-                                    || (!c.is_alphanumeric() && c != '-' && c != '%')) =>
-                        {
-                            break;
+                        let completed_link =
+                            trimmed
+                                .get(orig_uri_start..trimmed_end)
+                                .is_some_and(|candidate| {
+                                    let ends_at_delim =
+                                        candidate.chars().next_back().is_some_and(is_link_delim);
+                                    if !ends_at_delim {
+                                        return false;
+                                    }
+                                    let clean = candidate.trim_matches(is_link_delim);
+                                    clean.len() <= MAX_LINK_BYTES
+                                        && TransferCode::from_link(&normalize_activation_prefix(
+                                            clean,
+                                        ))
+                                        .is_some()
+                                });
+                        if !completed_link {
+                            uri_rollback = Some(orig_uri_start);
                         }
-                        Some(c) => end = end.saturating_sub(c.len_utf8()),
-                        None => break,
                     }
                 }
+                end = match uri_rollback {
+                    Some(uri_start) => trim_incomplete(uri_start),
+                    None => trimmed_end,
+                };
             }
             trimmed.get(..end).unwrap_or("")
         } else {
@@ -437,29 +472,48 @@ impl ValidatedCode {
             std::borrow::Cow::Owned(filtered)
         };
 
-        // Scan FSI..PDI isolated spans against the original bounded slice so
-        // isolate markers that delimit a separate code after a link are kept,
-        // while spans wholly contained inside accepted links are skipped.
+        // Scan FSI..PDI isolated spans against the original bounded slice in
+        // O(N + L) using a cached PDI position and a monotone cursor over the
+        // sorted non-overlapping accepted_link_spans, masking accepted-link
+        // contents inside partially overlapping isolates so separate trailing
+        // codes still trigger ambiguity rejection.
         let mut search_from = 0usize;
+        let mut cached_pdi: Option<usize> = None;
+        let mut span_cursor = 0usize;
         while let Some(rel_open) = bounded.get(search_from..).and_then(|s| s.find('\u{2068}')) {
             let fsi_start = search_from.saturating_add(rel_open);
             let inside_start = fsi_start.saturating_add('\u{2068}'.len_utf8());
-            let Some(rel_close) = bounded.get(inside_start..).and_then(|s| s.find('\u{2069}'))
-            else {
-                break;
+            let inside_end = match cached_pdi {
+                Some(pos) if pos >= inside_start => pos,
+                _ => {
+                    let Some(rel_close) =
+                        bounded.get(inside_start..).and_then(|s| s.find('\u{2069}'))
+                    else {
+                        break;
+                    };
+                    let pos = inside_start.saturating_add(rel_close);
+                    cached_pdi = Some(pos);
+                    pos
+                }
             };
-            let inside_end = inside_start.saturating_add(rel_close);
             let pdi_end = inside_end.saturating_add('\u{2069}'.len_utf8());
-            if accepted_link_spans
-                .iter()
-                .any(|&(s, e)| s <= fsi_start && pdi_end <= e)
+            while span_cursor < accepted_link_spans.len()
+                && accepted_link_spans
+                    .get(span_cursor)
+                    .is_some_and(|&(_, e)| e <= fsi_start)
+            {
+                span_cursor = span_cursor.saturating_add(1);
+            }
+            if let Some(&(s, e)) = accepted_link_spans.get(span_cursor)
+                && s <= fsi_start
+                && pdi_end <= e
             {
                 search_from = pdi_end;
                 continue;
             }
-            if let Some(&(_, link_end)) = accepted_link_spans
-                .iter()
-                .find(|&&(s, e)| s <= fsi_start && fsi_start < e)
+            if let Some(&(s, link_end)) = accepted_link_spans.get(span_cursor)
+                && s <= fsi_start
+                && fsi_start < link_end
                 && bounded
                     .get(link_end..inside_end)
                     .is_some_and(|tail| tail.contains('\u{2068}'))
@@ -468,9 +522,47 @@ impl ValidatedCode {
                 continue;
             }
             search_from = pdi_end;
-            if let Some(inside) = bounded.get(inside_start..inside_end)
-                && inside.chars().any(|c| c.is_ascii_alphabetic())
-                && let Ok(code) = TransferCode::parse(inside)
+            let masked: std::borrow::Cow<'_, str> =
+                if let Some(inside) = bounded.get(inside_start..inside_end) {
+                    if accepted_link_spans
+                        .get(span_cursor)
+                        .is_some_and(|&(s, _)| s < inside_end)
+                    {
+                        let mut buf = String::with_capacity(inside.len());
+                        let mut cur = inside_start;
+                        let mut scan_span = span_cursor;
+                        while let Some(&(s, e)) = accepted_link_spans.get(scan_span) {
+                            if s >= inside_end {
+                                break;
+                            }
+                            if e > cur {
+                                let mask_start = s.max(cur);
+                                if let Some(prefix) = bounded.get(cur..mask_start) {
+                                    buf.push_str(prefix);
+                                }
+                                buf.push(' ');
+                                cur = e.min(inside_end);
+                            }
+                            if e <= inside_end {
+                                scan_span = scan_span.saturating_add(1);
+                            } else {
+                                break;
+                            }
+                        }
+                        if cur < inside_end
+                            && let Some(tail) = bounded.get(cur..inside_end)
+                        {
+                            buf.push_str(tail);
+                        }
+                        std::borrow::Cow::Owned(buf)
+                    } else {
+                        std::borrow::Cow::Borrowed(inside)
+                    }
+                } else {
+                    continue;
+                };
+            if masked.chars().any(|c| c.is_ascii_alphabetic())
+                && let Ok(code) = TransferCode::parse(&masked)
             {
                 record(code)?;
             }
@@ -794,6 +886,24 @@ mod tests {
             "Code: totaldrop://r/%\u{2068}37-harbor-rocket \u{2068}8 castle forest\u{2069}",
         );
         assert_eq!(link_then_fsi, Err(UriValidationError::NoCodeFoundInText));
+
+        let partial_overlap_space = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/%\u{2068}37-harbor-rocket \u{2069}",
+        );
+        assert_eq!(
+            partial_overlap_space
+                .as_ref()
+                .map(|c| c.display_english.as_str()),
+            Ok("7-harbor-rocket")
+        );
+
+        let partial_overlap_trailing_code = ValidatedCode::from_clipboard_text(
+            "Code: totaldrop://r/%\u{2068}37-harbor-rocket 8-harbor-rocket\u{2069}",
+        );
+        assert_eq!(
+            partial_overlap_trailing_code,
+            Err(UriValidationError::NoCodeFoundInText)
+        );
     }
 
     #[test]
@@ -809,6 +919,20 @@ mod tests {
         two_codes.push_str("more");
         assert_eq!(
             ValidatedCode::from_clipboard_text(&two_codes),
+            Err(UriValidationError::NoCodeFoundInText)
+        );
+
+        let uri_tail = "totaldrop://r/8-harbor-rocket!junk";
+        let uri_pad_len = CAP
+            .saturating_sub(first.len())
+            .saturating_sub(uri_tail.len());
+        let mut two_uri_codes = String::with_capacity(CAP + 8);
+        two_uri_codes.push_str(first);
+        two_uri_codes.push_str(&" ".repeat(uri_pad_len));
+        two_uri_codes.push_str(uri_tail);
+        two_uri_codes.push_str("more");
+        assert_eq!(
+            ValidatedCode::from_clipboard_text(&two_uri_codes),
             Err(UriValidationError::NoCodeFoundInText)
         );
 
