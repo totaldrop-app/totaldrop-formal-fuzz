@@ -1,25 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 version: 2
 updates:
-  - package-ecosystem: cargo
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 3
-    groups:
-      rust-dependencies:
-        patterns: ["*"]
-  - package-ecosystem: cargo
-    directory: /fuzz
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 3
-    groups:
-      rust-dependencies:
-        patterns: ["*"]
+  # Root `/` and `/fuzz` cargo version updates are deferred until upstream
+  # totaldrop cutover completes: mirrored crates/ share versions with
+  # totaldrop-app/totaldrop, and separate root vs `/fuzz` entries can leave
+  # fuzz/Cargo.lock stale on exact pins such as `igd-next` (#26 review).
+  # Security advisories remain covered by CI cargo-deny and Dependabot alerts.
+  #
   # Actions are pinned to commit SHAs; Dependabot keeps SHA and version comments current.
   - package-ecosystem: github-actions
     directory: /
