@@ -16,7 +16,7 @@
 
 </div>
 
-Standalone symbolic security verification and coverage-guided property fuzzing suite extracted from [`totaldrop-app/totaldrop`](https://github.com/totaldrop-app/totaldrop) at upstream commit `ebe2b19` (`v0.2.0-beta.5`).
+Standalone symbolic security verification and coverage-guided property fuzzing suite extracted from [`totaldrop-app/totaldrop`](https://github.com/totaldrop-app/totaldrop) at upstream commit `ebe2b19` (`v0.2.0-beta.5`), extended with the `totaldrop-macos-bridge`, `totaldrop-apple-mobile-bridge`, and `totaldrop-windows-bridge` crates and their 14 fuzz targets added in this repository after `ebe2b19`.
 
 This repository pairs two complementary assurance methods:
 1. **`formal/`** — Symbolic Dolev-Yao protocol proofs in **Tamarin Prover 1.12.0** (with Maude 3.5.1) backed by automated mutation testing (`formal/mutants.py`) to verify that breaking any security rule produces a concrete counterexample trace.
