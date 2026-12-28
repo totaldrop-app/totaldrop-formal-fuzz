@@ -1,6 +1,6 @@
 #![no_main]
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Fuzz target for macOS Universal Link, custom `totaldrop://` URI, and clipboard
 //! transfer code parsers (`handle_macos_open_url`, `TransferCode::find`).

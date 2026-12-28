@@ -1,6 +1,6 @@
 #![no_main]
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Router answers to port mapping requests come from the local network.
 //! Every parser must accept or refuse any input without panicking, and an

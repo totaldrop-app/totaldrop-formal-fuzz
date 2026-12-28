@@ -23,7 +23,6 @@ path = [
   "crates/totaldrop-core/**",
   "crates/totaldrop-l10n/**",
   "crates/totaldrop-windows-bridge/**",
-  "fuzz/**",
   "l10n/**",
 ]
 precedence = "closest"

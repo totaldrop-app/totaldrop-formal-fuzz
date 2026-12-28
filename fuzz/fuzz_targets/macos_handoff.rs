@@ -1,6 +1,6 @@
 #![no_main]
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Fuzz target for macOS M3 handoff envelope encoder & ingestion parser
 //! (`encode_handoff_envelope`, `ingest_handoff_envelope`).

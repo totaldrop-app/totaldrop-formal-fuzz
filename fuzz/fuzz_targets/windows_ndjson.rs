@@ -1,6 +1,6 @@
 #![no_main]
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Windows NDJSON view-model stream codec and `totaldrop_core::relay::check_url`
 //! policy invariants: panic-freedom on arbitrary UTF-8 streams, single-line and
