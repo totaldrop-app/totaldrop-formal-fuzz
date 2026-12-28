@@ -1,6 +1,6 @@
 #![no_main]
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Windows activation URI, interactive transfer code, and clipboard extraction
 //! invariants: exact equivalence with `totaldrop_proto::TransferCode`, ASCII

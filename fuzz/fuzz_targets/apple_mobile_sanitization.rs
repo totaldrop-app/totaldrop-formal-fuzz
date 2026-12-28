@@ -1,6 +1,6 @@
 #![no_main]
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Apple mobile untrusted string sanitization, outbound text limit inspection,
 //! BIP-39 word autocomplete, and 35-language locale negotiation invariants.

@@ -29,14 +29,14 @@ This repository pairs two complementary assurance methods:
 | Path | License | Description |
 | --- | --- | --- |
 | `formal/` | `GPL-3.0-or-later` | 6 Tamarin `.spthy` models (**61 lemmas** total), `formal/check.sh` per-lemma prover driver, `formal/mutants.py` (**27 mutants**), and detailed model notes in [`formal/README.md`](formal/README.md). |
-| `fuzz/` | `MIT OR Apache-2.0` | Standalone `cargo-fuzz` package (`exclude = ["fuzz"]` from the root workspace) with **6 fuzz targets** under `fuzz/fuzz_targets/`. |
-| `crates/` | `MIT OR Apache-2.0` | Protocol and localization crates under test (`totaldrop-crypto`, `totaldrop-proto`, `totaldrop-core`, `totaldrop-l10n`) plus compile-time `l10n/` catalogs. |
+| `fuzz/` | `GPL-3.0-or-later` | Standalone `cargo-fuzz` package (`exclude = ["fuzz"]` from the root workspace) with **20 fuzz targets** under `fuzz/fuzz_targets/` (links GPL-3.0-or-later platform bridges). |
+| `crates/` | `MIT OR Apache-2.0` / `GPL-3.0-or-later` | Core crates (`totaldrop-crypto`, `totaldrop-proto`, `totaldrop-core`, `totaldrop-l10n`), `totaldrop-windows-bridge`, and `l10n/` are `MIT OR Apache-2.0`; `totaldrop-macos-bridge` and `totaldrop-apple-mobile-bridge` are `GPL-3.0-or-later`. |
 
 ---
 
 ## 1. Symbolic Formal Verification (`formal/`)
 
-The Tamarin models verify the Hayalet Halka (Ghost Ring) multi-device account architecture before implementation, modeling a full Dolev-Yao network adversary, independent compromise of hybrid `Ed25519` + `ML-DSA-65` management key halves (`AK`), device identity keys (`IK`), ring epoch KEM secrets (`r_e`), and 24-word recovery phrases (`RK`).
+The Tamarin models verify the Ghost Ring multi-device account architecture before implementation, modeling a full Dolev-Yao network adversary, independent compromise of hybrid `Ed25519` + `ML-DSA-65` management key halves (`AK`), device identity keys (`IK`), ring epoch KEM secrets (`r_e`), and 24-word recovery phrases (`RK`).
 
 ### Models, Lemmas (61 Total), and Mutation Suite (27 Mutants)
 
@@ -96,13 +96,15 @@ Each harness in `fuzz/fuzz_targets/` enforces both **crash/panic freedom** and *
 | `portmap` | `fuzz/fuzz_targets/portmap.rs` | PCP (`parse_pcp_map`) and NAT-PMP (`parse_pmp_address`, `parse_pmp_map`) gateway response parsers: request nonce/port correlation and non-zero/non-unspecified external mapping invariants. |
 | `message` | `fuzz/fuzz_targets/message.rs` | Untrusted contributor ICU message parser (`totaldrop_l10n::message::Message::parse`) and plural/argument formatter panic freedom. |
 
+In addition to the 6 core targets above, `fuzz/fuzz_targets/` includes 14 platform bridge targets added after `ebe2b19`: `apple_mobile_{checkpoint,sanitization,share_manifest,universal_link}`, `macos_{config_dest,finder,handoff,notification_policy,uri}`, and `windows_{cmdline,ipc,ndjson,path,uri}` (20 targets total).
+
 ### Checking & Running Fuzz Targets
 
 ```sh
 # Run workspace unit and integration tests
 RUSTUP_TOOLCHAIN=stable cargo test --workspace --offline
 
-# Type-check and compile-check all 6 fuzz targets on stable Rust
+# Type-check and compile-check all 20 fuzz targets on stable Rust
 RUSTUP_TOOLCHAIN=stable cargo check --manifest-path fuzz/Cargo.toml --bins --offline
 
 # Run a fuzz target with cargo-fuzz (requires nightly libFuzzer instrumentation)
