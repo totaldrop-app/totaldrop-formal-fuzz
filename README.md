@@ -32,6 +32,8 @@ This repository pairs two complementary assurance methods:
 | `fuzz/` | `GPL-3.0-or-later` | Standalone `cargo-fuzz` package (`exclude = ["fuzz"]` from the root workspace) with **20 fuzz targets** under `fuzz/fuzz_targets/` (links GPL-3.0-or-later platform bridges). |
 | `crates/` | `MIT OR Apache-2.0` / `GPL-3.0-or-later` | Core crates (`totaldrop-crypto`, `totaldrop-proto`, `totaldrop-core`, `totaldrop-l10n`), `totaldrop-windows-bridge`, and `l10n/` are `MIT OR Apache-2.0`; `totaldrop-macos-bridge` and `totaldrop-apple-mobile-bridge` are `GPL-3.0-or-later`. |
 
+> **One-way fuzz harness sync:** Because `fuzz/` (including the six shared harnesses `code.rs`, `message.rs`, `path.rs`, `portmap.rs`, `relay.rs`, and `wire.rs`) is licensed `GPL-3.0-or-later` here while `totaldrop`'s `fuzz/` is `MIT OR Apache-2.0`, synchronization for those six targets is one-way (`totaldrop` → `totaldrop-formal-fuzz`) unless every copyright holder agrees to dual-license a change.
+
 ---
 
 ## 1. Symbolic Formal Verification (`formal/`)
