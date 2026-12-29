@@ -14,7 +14,7 @@ homepage.workspace = true
 [dependencies]
 icu_locale = "2.4.0"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
 totaldrop-core = { version = "0.2.0-beta.5", path = "../totaldrop-core" }
 totaldrop-l10n = { version = "0.2.0-beta.5", path = "../totaldrop-l10n" }

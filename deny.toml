@@ -6,6 +6,7 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+unmaintained = "all"
 # No advisory is ignored. An ignore needs a reason and the condition for
 # removing it, and osv-scanner.toml (OpenSSF Scorecard) must list the same
 # advisories; CI checks that the two agree (tools/check-advisory-ignores.sh).
